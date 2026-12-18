@@ -15,7 +15,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from . import config, prompt, tools  # noqa: F401  (tools: registers them)
+from . import config, desktop_env, prompt, tools  # noqa: F401  (tools: registers them)
 from .agent import Agent
 from .guard import Guard
 from .llm import LLM, LLMError
@@ -50,8 +50,16 @@ def show_tool(name: str, args: dict, result: str | None = None) -> None:
 
 
 def run_once(agent: Agent, text: str) -> int:
-    agent.ask(text, on_tool=show_tool, on_text=lambda piece: print(piece, end="", flush=True))
-    print()
+    """One request in a terminal: the reply streams as it is written."""
+    cfg = agent.session.cfg if agent.session else None
+    if cfg:
+        desktop_env.state(cfg, "thinking")
+    try:
+        agent.ask(text, on_tool=show_tool, on_text=lambda piece: print(piece, end="", flush=True))
+        print()
+    finally:
+        if cfg:
+            desktop_env.state(cfg, "idle")
     return 0
 
 

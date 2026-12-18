@@ -1,4 +1,9 @@
-"""Command tools. run_command: whitelisted argv, no shell."""
+"""Command tools.
+
+    run_command     whitelisted argv on this machine, no shell
+    remote_command  the same whitelist on the other machine, over SSH
+    shell           any bash line; a typed yes every time, never in voice mode
+"""
 
 from __future__ import annotations
 
@@ -7,6 +12,7 @@ import shlex
 import subprocess
 
 from ..config import HOME
+from ..guard import Refused
 from ..registry import STRING, Turn, tool
 
 
@@ -47,3 +53,33 @@ def run_command(turn: Turn, command: str) -> str:
         return run(expand(turn.cfg, argv), turn.cfg["commands"]["timeout"])
     except FileNotFoundError:
         return f"ERROR: {argv[0]}: command not found"
+
+
+@tool("remote_command", "Run a whitelisted command on the other machine (desktop <-> laptop) over SSH. Same "
+      "whitelist as run_command.", {"command": STRING}, ("command",),
+      when=lambda cfg: bool(cfg.get("peer", {}).get("host")),
+      hint=lambda cfg: f"remote_command reaches the other machine ({cfg['peer']['host']}).")
+def remote_command(turn: Turn, command: str) -> str:
+    peer = turn.cfg["peer"]
+    argv = shlex.split(command)
+    tier = turn.guard.classify(argv)
+    target = f"{peer['user']}@{peer['host']}" if peer.get("user") else peer["host"]
+    if tier == "confirm":
+        turn.guard.require(f"Run on {target}: {command}")
+    # ssh starts in the remote home directory, where relative alias paths resolve too
+    remote = 'PATH="$HOME/.local/bin:$PATH" ' + shlex.join(expand(turn.cfg, argv))
+    ssh = ["ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={peer.get('connect_timeout', 8)}", target, remote]
+    return run(ssh, turn.cfg["commands"]["timeout"])
+
+
+@tool("shell", "Run any bash command line (pipes, &&, globs ok) on this machine. The user sees the exact command "
+      "and must approve it at the keyboard every time; refused in voice mode. Use run_command instead when the "
+      "command is allowed there.", {"command": STRING}, ("command",),
+      when=lambda cfg: bool(cfg.get("shell", {}).get("enabled")),
+      hint="shell for anything run_command does not allow (the user approves each command at the keyboard).")
+def shell(turn: Turn, command: str) -> str:
+    if turn.session.voice:
+        raise Refused("shell needs a typed approval and is off in voice mode; the user can run the request "
+                      "from `agent` in a terminal")
+    turn.guard.require(f"Run with bash on this machine (not whitelisted, full shell):\n  {command}", keyboard=True)
+    return run(["bash", "-c", command], turn.cfg["shell"].get("timeout", 120))

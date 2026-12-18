@@ -50,5 +50,48 @@ timeout = 60            # seconds per command
 # First word -> the command it stands for, e.g. dotfiles = "git --git-dir=..."
 [commands.aliases]
 
+[shell]
+# `shell` tool: any bash command line, outside the whitelist. Shows the exact
+# command and needs a typed y every time; refused in voice mode.
+enabled = false
+timeout = 120
+
+[peer]
+# The other machine, reached over SSH with key auth only (BatchMode). Empty
+# host: no remote_command. Remote commands use the same [commands] whitelist.
+host = ""
+user = ""               # empty: ssh config / current user
+connect_timeout = 8
+
+[web]
+# open_url: browser command, the URL is appended. Empty: no open_url.
+browser = ""
+
+# launch_app: name -> command, started through Hyprland. Names are what you say.
+[apps]
+
+[desktop]
+# How to reach the desktop shell and its helpers. All optional: a tool whose
+# entry is missing is not offered, or says that it is not set up.
+ipc      = ""           # command prefix for a shell IPC call, e.g. "quickshell ipc call shell"
+overview = ""           # full command that toggles the workspace overview
+themes   = ""           # directory of theme files (*.json; the file name is the theme id)
+close_panels = []       # IPC functions that close every panel
+
+# Logical name -> IPC function: state, theme, theme_next, music_play,
+# music_status, music_volume, music_toggle, music_next, music_previous,
+# music_open, music_close
+[desktop.calls]
+
+# ui tool: panel name -> IPC function and arguments, e.g. wifi = "openMenu wifi"
+[desktop.panels]
+
+# What people say -> panel name
+[desktop.panel_aliases]
+
+# Commands, arguments are appended: brightness <0-100>, power_mode <mode|status>,
+# transparency <global|window> <solid|blur|glass>, screen_off
+[desktop.scripts]
+
 [log]
 dir = "~/.local/state/computer-agent"    # actions.jsonl (every tool call) + backups/
