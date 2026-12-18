@@ -201,8 +201,16 @@ class FileTools(Base):
         self.assertIn("written", out)
         self.assertEqual(f.read_text(), "one\n2\n")
         self.assertEqual(f.stat().st_mode & 0o777, 0o755)
-        self.assertIn("-two", self.asked[0])
+        self.assertIn("-two\n+2\n", self.asked[0])
         self.assertEqual(len(list((self.home / "state/backups").rglob("a.sh"))), 1)
+
+    def test_diff_is_readable_without_a_final_newline(self):
+        s = self.session()
+        f = self.home / "cfgdir/a"
+        f.write_text("hello")
+        dispatch(Turn(s), "write_file", {"path": str(f), "content": "goodbye"})
+        self.assertIn("-hello\n\\ No newline at end of file\n+goodbye\n", self.asked[0])
+        self.assertIn(f"--- a{f}\n", self.asked[0])
 
     def test_declined_write_changes_nothing(self):
         s = self.session(answers=[False])

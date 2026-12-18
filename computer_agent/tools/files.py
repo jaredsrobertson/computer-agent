@@ -38,7 +38,9 @@ def _write(turn: Turn, p: Path, new: str, verb: str) -> str:
     old = p.read_text() if p.exists() else ""
     if old == new:
         return "no change"
-    diff = "".join(difflib.unified_diff(old.splitlines(True), new.splitlines(True), f"a/{p}", f"b/{p}", n=2))
+    diff = "".join(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
+                   for line in difflib.unified_diff(old.splitlines(True), new.splitlines(True),
+                                                    f"a{p}", f"b{p}", n=2))
     turn.guard.require(f"{verb} {p}\n{diff}")
     backup = turn.session.log.backup(p)
     tmp = p.with_name(f".{p.name}.agent-tmp")

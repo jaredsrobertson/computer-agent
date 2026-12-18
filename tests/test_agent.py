@@ -98,7 +98,10 @@ class Loop(Base):
         names = [t["function"]["name"] for t in self.server.requests[0]["tools"]]
         self.assertIn("run_command", names)
         self.assertNotIn("t_off", names)
-        self.assertIn("read a file before editing", second[0]["content"])
+        system = second[0]["content"]
+        self.assertIn("read a file before editing", system)
+        self.assertIn("Run directly: uptime; free -h; df -h", system)      # the whitelist is in the prompt
+        self.assertNotIn("The user is asked first", system)                 # empty tier: no line
 
     def test_refusal_reaches_model_and_front_end(self):
         self.start([call("read_file", {"path": "/etc/shadow"}), text("I may not read that.")])
