@@ -152,7 +152,8 @@ def _volume(turn, value):
 
 def _mute(turn, value):
     r = de.run(["wpctl", "set-mute", SINK, "toggle"])
-    return de.result(r, de.run(["wpctl", "get-volume", SINK]).stdout.strip())
+    now = de.run(["wpctl", "get-volume", SINK]).stdout
+    return de.result(r, "output is now muted" if "MUTED" in now else "output is now unmuted (sound on)")
 
 
 def _brightness(turn, value):
@@ -175,15 +176,24 @@ def _power_mode(turn, value):
     return de.result(r, f"power mode set: {state}") + ("" if not r.returncode else f" (now {state})")
 
 
-def _transparency(turn, value):
-    words = value.replace(",", " ").split()
-    scope = "window" if {"window", "focused", "this"} & set(words) else "global"
-    mode = next((w for w in words if w in ("solid", "blur", "glass")),
-                "solid" if {"opaque", "off", "none"} & set(words) else None)
-    if not mode:
-        raise Refused("transparency needs solid, blur or glass (add `window` for the focused window only)")
-    r = de.run(de.command(turn.cfg, "transparency", scope, mode), timeout=20)
-    return de.result(r, f"transparency {mode} ({'focused window' if scope == 'window' else 'all windows'})")
+def _look(scope: str):
+    """Transparency for all windows (global) or the focused one (window)."""
+    def act(turn, value):
+        words = set(value.replace(",", " ").split())
+        modes = ("solid", "blur", "glass") + (("auto",) if scope == "window" else ())
+        mode = next((w for w in modes if w in words), None)
+        if not mode and {"opaque", "off", "none"} & words:
+            mode = "solid"
+        if not mode and scope == "window" and {"default", "reset", "normal", "global"} & words:
+            mode = "auto"
+        if not mode:
+            raise Refused(f"needs one of: {', '.join(modes)}")
+        r = de.run(de.command(turn.cfg, "transparency", scope, mode), timeout=20)
+        if scope == "global":
+            return de.result(r, f"all windows are now {mode}")
+        return de.result(r, "the focused window follows the other windows again" if mode == "auto"
+                         else f"the focused window is now {mode}")
+    return act
 
 
 def _lock(turn, value):
@@ -195,15 +205,18 @@ def _screen_off(turn, value):
 
 
 ACTIONS = {"workspace": _workspace, "move_window": _move_window, "windows": _windows, "volume": _volume,
-           "mute": _mute, "brightness": _brightness, "power_mode": _power_mode, "transparency": _transparency,
+           "mute": _mute, "brightness": _brightness, "power_mode": _power_mode,
+           "transparency": _look("global"), "window_transparency": _look("window"),
            "lock": _lock, "screen_off": _screen_off}
 
 
 @tool("desktop", "Desktop control on this machine. workspace: focus workspace `value`. move_window: move the "
       "active window to workspace `value`. windows: list open windows. volume: output volume `value` 0-100. "
       "mute: toggle output mute. brightness: screen `value` 0-100. power_mode: `value` low|balanced|max|"
-      "gaming-on|gaming-off. transparency: window look `value` solid|blur|glass for all windows, or "
-      "`window glass` etc. for the focused window only. lock: lock the screen. screen_off: turn displays off.",
+      "gaming-on|gaming-off. transparency: look of ALL windows, `value` solid|blur|glass. window_transparency: "
+      "look of the FOCUSED window only, `value` solid|blur|glass, or auto to follow the other windows again. "
+      "lock: lock the screen. screen_off: turn "
+      "displays off.",
       {"action": {"type": "string", "enum": list(ACTIONS)},
        "value": {"type": "string", "description": "number or mode, see action"}}, ("action",),
       hint="desktop for workspaces, windows, volume, brightness, power mode, window transparency, lock.")

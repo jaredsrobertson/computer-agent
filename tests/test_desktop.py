@@ -55,7 +55,7 @@ class Base(unittest.TestCase):
         bin_dir.mkdir()
         self.log = self.home / "calls.log"
         for name in ("hyprctl", "quickshell", "uwsm", "wpctl", "systemctl", "systemd-run", "loginctl", "ssh",
-                     "bright.sh", "power.sh", "fails"):
+                     "bright.sh", "power.sh", "look.sh", "fails"):
             f = bin_dir / name
             f.write_text(STUB)
             f.chmod(f.stat().st_mode | stat.S_IXUSR)
@@ -70,7 +70,8 @@ class Base(unittest.TestCase):
             (self.home / f"themes/{t}.json").write_text("{}")
         over = {k: dict(v) for k, v in DESKTOP.items()}
         over["desktop"] = {**DESKTOP["desktop"], "themes": str(self.home / "themes"), "scripts": {
-            "brightness": f"{bin_dir}/bright.sh set", "power_mode": f"{bin_dir}/power.sh"}}
+            "brightness": f"{bin_dir}/bright.sh set", "power_mode": f"{bin_dir}/power.sh",
+            "transparency": f"{bin_dir}/look.sh"}}
         self.cfg = make_cfg(self.home, **over)
 
     def go(self, tool_name, /, answers=None, voice=False, **args):
@@ -120,7 +121,7 @@ class Desktop(Base):
         self.assertTrue(self.go("desktop", action="workspace", value="99").startswith("REFUSED"))
         self.assertTrue(self.go("desktop", action="workspace", value="1 }) os.exit(").startswith("REFUSED"))
         self.assertEqual(self.go("desktop", action="volume", value="40%"), "volume 40%")
-        self.assertEqual(self.go("desktop", action="mute"), "Volume: 0.40 [MUTED]")
+        self.assertEqual(self.go("desktop", action="mute"), "output is now muted")
         self.assertEqual(self.go("desktop", action="brightness", value="70"), "brightness 70%")
         self.assertEqual(self.go("desktop", action="windows"), "* ws 2: kitty - sh")
         self.assertEqual(self.go("desktop", action="lock"), "locked")
@@ -129,7 +130,19 @@ class Desktop(Base):
         self.assertIn("bright.sh set 70", self.calls())
         # not configured on this desktop
         self.assertIn("not set up", self.go("desktop", action="screen_off"))
-        self.assertIn("not set up", self.go("desktop", action="transparency", value="glass"))
+
+    def test_transparency_scope_is_the_action_not_a_word_in_the_value(self):
+        self.assertEqual(self.go("desktop", action="transparency", value="glass"), "all windows are now glass")
+        self.assertEqual(self.go("desktop", action="window_transparency", value="Solid"),
+                         "the focused window is now solid")
+        self.assertEqual(self.go("desktop", action="window_transparency", value="opaque"),
+                         "the focused window is now solid")
+        self.assertEqual(self.go("desktop", action="window_transparency", value="reset"),
+                         "the focused window follows the other windows again")
+        self.assertTrue(self.go("desktop", action="transparency", value="auto").startswith("REFUSED"))
+        self.assertEqual(self.calls(), ["look.sh global glass", "look.sh window solid", "look.sh window solid",
+                                        "look.sh window auto"])
+        self.assertTrue(self.go("desktop", action="transparency", value="shiny").startswith("REFUSED"))
 
     def test_power_mode_and_gaming_reply(self):
         self.assertEqual(self.go("desktop", action="power_mode", value="Performance"),
