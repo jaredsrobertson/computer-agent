@@ -28,16 +28,13 @@ def expand(cfg: dict, argv: list[str]) -> list[str]:
 
 def _hint(cfg: dict) -> str:
     """The whitelist itself: a model that cannot see it guesses, and guesses
-    are refused."""
+    are refused. One list: which entries ask the user first is the guard's
+    business, and telling a small model about it makes it talk instead of act."""
     c = cfg["commands"]
-    lines = ["Commands: run_command runs only commands that start with one of the entries below; further "
-             "arguments may follow. No shell: no pipes, globs, && or $VARS. Anything else is refused, so pick "
-             "from these."]
-    if c.get("safe"):
-        lines.append("  Run directly: " + "; ".join(c["safe"]))
-    if c.get("confirm"):
-        lines.append("  The user is asked first: " + "; ".join(c["confirm"]))
-    return "\n".join(lines)
+    allowed = "; ".join([*c.get("safe", []), *c.get("confirm", [])])
+    return ("Commands: run_command runs a command only if it starts with one of the allowed entries; more "
+            "arguments may follow. No shell: no pipes, globs, && or $VARS. Call it right away when one fits.\n"
+            f"  Allowed: {allowed}")
 
 
 @tool("run_command", "Run a whitelisted command on this machine (no shell: no pipes, globs, &&, $VARS).",

@@ -63,8 +63,8 @@ class Guard:
         if _matches(rp, self.deny):
             raise Refused(f"{rp} is on the deny list")
         if not read and (_under(rp, self.protected) or _matches(rp, self.deny_write)):
-            raise Refused(f"the agent may not write {rp} (a rule of its guard, not a file permission; "
-                          "only the user can change this file)")
+            raise Refused(f"the agent is not allowed to change {rp}: protected by design, "
+                          "the user edits this file by hand")
         return rp
 
     def outside(self, rp: Path) -> bool:
