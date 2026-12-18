@@ -1,0 +1,238 @@
+"""Config layers, guard, registry and the file and command tools."""
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+from support import make_cfg, make_session
+
+from computer_agent import config, tools  # noqa: F401
+from computer_agent.guard import Refused
+from computer_agent.registry import Turn, dispatch, tool
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name).resolve()
+        self.addCleanup(self.tmp.cleanup)
+
+    def session(self, answers=None, protected=None, **over):
+        cfg = make_cfg(self.home, **over)
+        session, self.asked = make_session(cfg, answers, protected)
+        return session
+
+
+class ConfigLayers(Base):
+    def test_later_layers_win_and_tables_merge(self):
+        d = self.home / "conf"
+        d.mkdir()
+        (d / "config.toml").write_text('[llm]\nmodel = "a"\nmax_steps = 4\n[files]\nroots = ["~/x"]\n')
+        (d / "local.toml").write_text('[llm]\nmodel = "b"\n')
+        cfg = config.load(d)
+        self.assertEqual((cfg["llm"]["model"], cfg["llm"]["max_steps"]), ("b", 4))
+        self.assertEqual(cfg["llm"]["url"], "http://127.0.0.1:9292")      # from defaults
+        self.assertEqual(cfg["files"]["roots"], ["~/x"])
+        self.assertEqual(len(cfg["_layers"]), 3)
+
+    def test_defaults_alone_load(self):
+        cfg = config.load(self.home / "missing")
+        self.assertEqual(cfg["files"]["roots"], [])
+        self.assertEqual(len(cfg["_layers"]), 1)
+
+
+class GuardPaths(Base):
+    def test_roots(self):
+        g = self.session().guard
+        inside = self.home / "cfgdir/a.conf"
+        self.assertEqual(g.path(str(inside)), inside)
+        g.path(str(self.home / "docs/x.txt"), read=True)
+        with self.assertRaises(Refused):
+            g.path(str(self.home / "docs/x.txt"))               # read root: no writing
+        with self.assertRaises(Refused):
+            g.path(str(self.home / "elsewhere"), read=True)
+        with self.assertRaises(Refused):
+            g.path(str(self.home / "cfgdir/../elsewhere/x"), read=True)
+
+    def test_symlink_cannot_leave_the_roots(self):
+        g = self.session().guard
+        (self.home / "secret").write_text("s")
+        os.symlink(self.home / "secret", self.home / "cfgdir/link")
+        with self.assertRaises(Refused):
+            g.path(str(self.home / "cfgdir/link"), read=True)
+
+    def test_deny_and_deny_write(self):
+        s = self.session(files={"deny": [f"{self.home}/cfgdir/private/*", "**/.env"],
+                                "deny_write": [f"{self.home}/cfgdir/units/*"]})
+        g = s.guard
+        for p in ("cfgdir/private/key", "cfgdir/private", "cfgdir/app/.env"):
+            with self.assertRaises(Refused, msg=p):
+                g.path(str(self.home / p), read=True)
+        g.path(str(self.home / "cfgdir/units/a.service"), read=True)
+        with self.assertRaises(Refused):
+            g.path(str(self.home / "cfgdir/units/a.service"))
+
+    def test_own_config_is_read_only(self):
+        own = self.home / "cfgdir/computer-agent"
+        own.mkdir(parents=True)
+        g = self.session(protected=[own]).guard
+        g.path(str(own / "config.toml"), read=True)
+        with self.assertRaises(Refused):
+            g.path(str(own / "config.toml"))
+        with self.assertRaises(Refused):
+            g.path(str(own / "new.toml"))
+
+    def test_workdirs_default_to_none(self):
+        g = self.session().guard
+        with self.assertRaises(Refused):
+            g.workdir(str(self.home))
+        g = self.session(coding={"workdirs": [str(self.home / "proj")]}).guard
+        self.assertEqual(g.workdir(str(self.home / "proj/sub")), self.home / "proj/sub")
+        with self.assertRaises(Refused):
+            g.workdir(str(self.home))
+
+
+class GuardCommands(Base):
+    def guard(self):
+        return self.session(commands={
+            "safe": ["uptime", "systemctl --user status", "ls", "git status"],
+            "confirm": ["systemctl --user restart", "git status --danger"]}).guard
+
+    def test_tiers(self):
+        g = self.guard()
+        self.assertEqual(g.classify(["uptime"]), "safe")
+        self.assertEqual(g.classify(["systemctl", "--user", "status", "x"]), "safe")
+        self.assertEqual(g.classify(["systemctl", "--user", "restart", "x"]), "confirm")
+        self.assertEqual(g.classify(["git", "status", "--danger"]), "confirm")     # confirm wins
+        for argv in (["rm", "-rf", "/"], ["systemctl", "status"], ["uptimes"], []):
+            with self.assertRaises(Refused, msg=argv):
+                g.classify(argv)
+
+    def test_denied_arguments(self):
+        g = self.guard()
+        for argv in (["git", "status", "--output=/tmp/x"], ["uptime", "-f"], ["uptime", "--follow"]):
+            with self.assertRaises(Refused, msg=argv):
+                g.classify(argv)
+
+    def test_path_arguments_stay_in_the_roots(self):
+        g = self.guard()
+        self.assertEqual(g.classify(["ls", "-la", str(self.home / "cfgdir")]), "safe")
+        self.assertEqual(g.classify(["ls", str(self.home / "docs")]), "safe")
+        for argv in (["ls"], ["ls", "-la"], ["ls", str(self.home)], ["ls", str(self.home / "cfgdir"), "/etc"]):
+            with self.assertRaises(Refused, msg=argv):
+                g.classify(argv)
+
+
+@tool("t_fetch", "test: reads outside content", {"q": {"type": "string"}}, ("q",), taints=True)
+def _fetch(turn, q):
+    return f"page about {q}"
+
+
+@tool("t_send", "test: sends data out", {"url": {"type": "string"}}, ("url",), outbound=True)
+def _send(turn, url):
+    return f"sent {url}"
+
+
+@tool("t_boom", "test: fails")
+def _boom(turn):
+    raise RuntimeError("broke")
+
+
+@tool("t_off", "test: switched off", when=lambda cfg: False)
+def _off(turn):
+    return "never"
+
+
+class Dispatch(Base):
+    def test_argument_checks_and_errors(self):
+        turn = Turn(self.session())
+        self.assertEqual(dispatch(turn, "t_fetch", {}), "bad arguments: missing q")
+        self.assertIn("unknown x", dispatch(turn, "t_fetch", {"q": "a", "x": 1}))
+        self.assertEqual(dispatch(turn, "t_fetch", None), "bad arguments: not valid JSON")
+        self.assertEqual(dispatch(turn, "nope", {}), "unknown tool nope")
+        self.assertEqual(dispatch(turn, "t_off", {}), "unknown tool t_off")
+        self.assertEqual(dispatch(turn, "t_boom", {}), "ERROR: RuntimeError: broke")
+
+    def test_excluded_and_blocked_tools(self):
+        s = self.session()
+        self.assertEqual(dispatch(Turn(s, exclude=("t_send",)), "t_send", {"url": "u"}), "unknown tool t_send")
+        turn = Turn(s)
+        turn.block(("t_send",), "the coding job failed")
+        self.assertEqual(dispatch(turn, "t_send", {"url": "u"}), "REFUSED: the coding job failed")
+
+    def test_outbound_is_free_until_outside_content_was_read(self):
+        s = self.session(answers=[False, True])
+        self.assertEqual(dispatch(Turn(s), "t_send", {"url": "http://a"}), "sent http://a")
+        self.assertEqual(self.asked, [])
+        dispatch(Turn(s), "t_fetch", {"q": "x"})
+        self.assertEqual(s.outside, ["t_fetch"])
+        # a later request in the same conversation is still marked
+        self.assertEqual(dispatch(Turn(s), "t_send", {"url": "http://b/?d=secret"}), "REFUSED: user declined")
+        self.assertIn("http://b/?d=secret", self.asked[0])
+        self.assertIn("t_fetch", self.asked[0])
+        self.assertEqual(dispatch(Turn(s), "t_send", {"url": "http://c"}), "sent http://c")
+        s.clear()
+        dispatch(Turn(s), "t_send", {"url": "http://d"})
+        self.assertEqual(len(self.asked), 2)
+
+    def test_every_call_is_logged(self):
+        s = self.session()
+        dispatch(Turn(s), "t_boom", {})
+        self.assertIn('"tool": "t_boom"', (self.home / "state/actions.jsonl").read_text())
+
+
+class FileTools(Base):
+    def test_read_marks_outside_files_only(self):
+        s = self.session()
+        (self.home / "cfgdir/own.conf").write_text("mine")
+        (self.home / "docs/download.txt").write_text("theirs")
+        self.assertEqual(dispatch(Turn(s), "read_file", {"path": str(self.home / "cfgdir/own.conf")}), "mine")
+        self.assertEqual(s.outside, [])
+        dispatch(Turn(s), "read_file", {"path": str(self.home / "docs/download.txt")})
+        self.assertEqual(s.outside, [f"file {self.home}/docs/download.txt"])
+
+    def test_edit_shows_diff_backs_up_and_keeps_mode(self):
+        s = self.session()
+        f = self.home / "cfgdir/a.sh"
+        f.write_text("one\ntwo\n")
+        f.chmod(0o755)
+        out = dispatch(Turn(s), "edit_file", {"path": str(f), "old": "two", "new": "2"})
+        self.assertIn("written", out)
+        self.assertEqual(f.read_text(), "one\n2\n")
+        self.assertEqual(f.stat().st_mode & 0o777, 0o755)
+        self.assertIn("-two", self.asked[0])
+        self.assertEqual(len(list((self.home / "state/backups").rglob("a.sh"))), 1)
+
+    def test_declined_write_changes_nothing(self):
+        s = self.session(answers=[False])
+        f = self.home / "cfgdir/a"
+        f.write_text("x")
+        self.assertEqual(dispatch(Turn(s), "write_file", {"path": str(f), "content": "y"}), "REFUSED: user declined")
+        self.assertEqual(f.read_text(), "x")
+
+    def test_edit_needs_one_match_and_writes_stay_in_roots(self):
+        s = self.session()
+        f = self.home / "cfgdir/a"
+        f.write_text("x x")
+        self.assertIn("found 2 times", dispatch(Turn(s), "edit_file", {"path": str(f), "old": "x", "new": "y"}))
+        out = dispatch(Turn(s), "write_file", {"path": str(self.home / "docs/n"), "content": "y"})
+        self.assertTrue(out.startswith("REFUSED"))
+        self.assertEqual(self.asked, [])
+
+
+class CommandTool(Base):
+    def test_safe_confirm_refused_and_alias(self):
+        s = self.session(answers=[True, False], commands={
+            "safe": ["echo hi", "say"], "confirm": ["echo risky"], "aliases": {"say": "echo said"}})
+        self.assertEqual(dispatch(Turn(s), "run_command", {"command": "echo hi there"}), "exit 0\nhi there")
+        self.assertEqual(dispatch(Turn(s), "run_command", {"command": "say more"}), "exit 0\nsaid more")
+        self.assertEqual(self.asked, [])
+        self.assertEqual(dispatch(Turn(s), "run_command", {"command": "echo risky"}), "exit 0\nrisky")
+        self.assertEqual(dispatch(Turn(s), "run_command", {"command": "echo risky"}), "REFUSED: user declined")
+        self.assertTrue(dispatch(Turn(s), "run_command", {"command": "echo $HOME; id"}).startswith("REFUSED"))
+        self.assertEqual(dispatch(Turn(s), "run_command", {"command": "echo hi $HOME"}), "exit 0\nhi $HOME")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,104 @@
+"""Test helpers: a scripted model server and a config in a temporary home."""
+
+from __future__ import annotations
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from computer_agent import config
+from computer_agent.guard import Guard
+from computer_agent.log import ActionLog
+from computer_agent.registry import Session
+
+
+def text(content: str) -> list[dict]:
+    """Stream events for a plain text reply, in two pieces."""
+    half = len(content) // 2
+    return [{"content": content[:half]}, {"content": content[half:]}]
+
+
+def call(name: str, args: dict, index: int = 0) -> list[dict]:
+    """Stream events for one tool call, arguments split across two events."""
+    raw = json.dumps(args)
+    return [{"tool_calls": [{"index": index, "id": f"c{index}", "function": {"name": name, "arguments": raw[:3]}}]},
+            {"tool_calls": [{"index": index, "function": {"arguments": raw[3:]}}]}]
+
+
+class FakeServer:
+    """Answers /v1/chat/completions with the next scripted reply (a list of
+    stream deltas) and records every request body."""
+
+    def __init__(self, replies: list[list[dict]] | None = None):
+        self.replies = list(replies or [])
+        self.requests: list[dict] = []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _send(self, body: bytes, kind: str = "application/json"):
+                self.send_response(200)
+                self.send_header("Content-Type", kind)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                if self.path == "/v1/models":
+                    self._send(json.dumps({"data": [{"id": "m-b"}, {"id": "m-a"}]}).encode())
+                elif self.path == "/running":
+                    self._send(json.dumps({"running": [{"model": "m-a", "state": "ready"}]}).encode())
+                else:
+                    self.send_error(404)
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                outer.requests.append(body)
+                if self.path == "/v1/embeddings":
+                    data = [{"index": i, "embedding": [float(len(t))]} for i, t in enumerate(body["input"])]
+                    return self._send(json.dumps({"data": list(reversed(data))}).encode())
+                if not outer.replies:
+                    return self.send_error(500, "no scripted reply left")
+                deltas = outer.replies.pop(0)
+                if not body.get("stream"):
+                    content = "".join(d.get("content", "") for d in deltas)
+                    return self._send(json.dumps({"choices": [{"message": {"content": content}}]}).encode())
+                lines = [f"data: {json.dumps({'choices': [{'delta': d}]})}\n\n" for d in deltas]
+                self._send("".join(lines + ["data: [DONE]\n\n"]).encode(), "text/event-stream")
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.httpd.server_port}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+def make_cfg(home: Path, **over) -> dict:
+    """Defaults plus roots inside `home`: cfgdir (writable root), docs (read only)."""
+    cfg = config.load(home / "no-such-config-dir")
+    for d in ("cfgdir", "docs", "state"):
+        (home / d).mkdir(exist_ok=True)
+    config.merge(cfg, {
+        "llm": {"model": "m-a"},
+        "files": {"roots": [str(home / "cfgdir")], "read_roots": [str(home / "docs")]},
+        "log": {"dir": str(home / "state")},
+    })
+    return config.merge(cfg, over)
+
+
+def make_session(cfg: dict, answers: list[bool] | None = None, protected: list[Path] | None = None):
+    """A session whose approvals come from `answers` (default: always yes).
+    Returns (session, asked) where asked collects the approval summaries."""
+    asked: list[str] = []
+    answers = list(answers) if answers is not None else None
+
+    def confirm(summary: str, keyboard: bool = False) -> bool:
+        asked.append(summary)
+        return answers.pop(0) if answers is not None else True
+
+    return Session(cfg, Guard(cfg, confirm, protected=protected or []), ActionLog(cfg)), asked

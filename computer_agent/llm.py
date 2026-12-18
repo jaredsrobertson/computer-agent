@@ -1,0 +1,156 @@
+"""Model client for an OpenAI-compatible server (llama-swap in front of
+llama.cpp's llama-server). Standard library only.
+
+    chat      streamed chat completion, with tools
+    once      one call with a fresh context
+    embed     embeddings
+    models    names the server offers
+    running   names loaded right now (llama-swap)
+"""
+
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+
+
+class LLMError(Exception):
+    pass
+
+
+@dataclass
+class Call:
+    id: str
+    name: str
+    raw: str = ""                   # arguments as the model wrote them
+
+    @property
+    def args(self) -> dict | None:
+        """Parsed arguments; None when the model's JSON is broken."""
+        if not self.raw.strip():
+            return {}
+        try:
+            value = json.loads(self.raw)
+        except json.JSONDecodeError:
+            return None
+        return value if isinstance(value, dict) else None
+
+    def message(self) -> dict:
+        return {"id": self.id, "type": "function", "function": {"name": self.name, "arguments": self.raw or "{}"}}
+
+
+@dataclass
+class Reply:
+    content: str = ""
+    calls: list[Call] = field(default_factory=list)
+    thought: int = 0                # characters of hidden thinking the server sent
+
+    def message(self) -> dict:
+        msg: dict = {"role": "assistant", "content": self.content}
+        if self.calls:
+            msg["tool_calls"] = [c.message() for c in self.calls]
+        return msg
+
+
+class LLM:
+    def __init__(self, cfg: dict):
+        llm = cfg["llm"]
+        self.url = llm["url"].rstrip("/")
+        self.model = llm["model"]
+        self.think = bool(llm.get("think", False))
+        self.timeout = float(llm.get("timeout", 600))
+
+    # --- transport ------------------------------------------------------------
+    def _open(self, path: str, body: dict | None = None, timeout: float | None = None):
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.url + path, data=data, headers={"Content-Type": "application/json"})
+        try:
+            return urllib.request.urlopen(req, timeout=timeout or self.timeout)
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode(errors="replace").strip()[:400]
+            raise LLMError(f"{self.url}{path}: HTTP {e.code} {detail}") from e
+        except (urllib.error.URLError, OSError) as e:
+            reason = getattr(e, "reason", e)
+            raise LLMError(f"cannot reach the model server at {self.url}: {reason}") from e
+
+    def _json(self, path: str, body: dict | None = None, timeout: float | None = None):
+        with self._open(path, body, timeout) as r:
+            return json.load(r)
+
+    @staticmethod
+    def _events(response) -> Iterator[dict]:
+        for line in response:
+            line = line.strip()
+            if not line.startswith(b"data:"):
+                continue
+            payload = line[5:].strip()
+            if payload == b"[DONE]":
+                return
+            yield json.loads(payload)
+
+    # --- chat -----------------------------------------------------------------
+    def _body(self, messages: list, tools: list | None, model: str | None, think: bool | None) -> dict:
+        body: dict = {"model": model or self.model, "messages": messages}
+        if tools:
+            body["tools"] = tools
+        if not (self.think if think is None else think):
+            # llama-server passes this to the chat template (Qwen3 and others).
+            body["chat_template_kwargs"] = {"enable_thinking": False}
+        return body
+
+    def chat(self, messages: list, tools: list | None = None, *, model: str | None = None,
+             think: bool | None = None, on_text: Callable[[str], None] | None = None, cancel=None) -> Reply:
+        """Streamed completion. Text goes to on_text as it arrives; thinking
+        text is counted, never shown and never kept."""
+        body = self._body(messages, tools, model, think) | {"stream": True}
+        reply = Reply()
+        calls: dict[int, Call] = {}
+        with self._open("/v1/chat/completions", body) as response:
+            for event in self._events(response):
+                if "error" in event:
+                    raise LLMError(str(event["error"])[:400])
+                choices = event.get("choices") or [{}]
+                delta = choices[0].get("delta") or {}
+                reply.thought += len(delta.get("reasoning_content") or "")
+                if text := delta.get("content"):
+                    reply.content += text
+                    if on_text:
+                        on_text(text)
+                for part in delta.get("tool_calls") or []:
+                    fn = part.get("function") or {}
+                    call = calls.setdefault(part.get("index", 0), Call(id="", name=""))
+                    call.id = part.get("id") or call.id
+                    call.name = fn.get("name") or call.name
+                    call.raw += fn.get("arguments") or ""
+                if cancel is not None and cancel.is_set():
+                    break
+        reply.calls = [c for _, c in sorted(calls.items()) if c.name]
+        for n, call in enumerate(reply.calls):
+            call.id = call.id or f"call_{n}"
+        return reply
+
+    def once(self, system: str, user: str, model: str | None = None) -> str:
+        """One call with a fresh context: no tools, no history."""
+        body = self._body([{"role": "system", "content": system}, {"role": "user", "content": user}],
+                          None, model, False)
+        data = self._json("/v1/chat/completions", body)
+        return (data["choices"][0]["message"].get("content") or "").strip()
+
+    # --- the rest -------------------------------------------------------------
+    def embed(self, texts: list[str], model: str) -> list[list[float]]:
+        data = self._json("/v1/embeddings", {"model": model, "input": texts})
+        return [item["embedding"] for item in sorted(data["data"], key=lambda d: d.get("index", 0))]
+
+    def models(self) -> list[str]:
+        return sorted(m["id"] for m in self._json("/v1/models", timeout=10).get("data", []))
+
+    def running(self) -> list[str]:
+        """Models loaded right now. Empty when the server has no such list."""
+        try:
+            items = self._json("/running", timeout=10).get("running", [])
+        except (LLMError, ValueError):
+            return []
+        return [i.get("model", "") if isinstance(i, dict) else str(i) for i in items]

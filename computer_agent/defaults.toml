@@ -1,0 +1,54 @@
+# =============================================================================
+# Defaults. Layers, later wins:
+#   1. this file
+#   2. ~/.config/computer-agent/config.toml   the desktop's settings (tracked
+#      with the dotfiles: file roots, command whitelist, apps, panels)
+#   3. ~/.config/computer-agent/local.toml    this machine only (untracked:
+#      model names, peer host, MCP servers)
+# Tables merge key by key; lists and values are replaced.
+# =============================================================================
+
+[llm]
+# llama-swap (or any OpenAI-compatible server).
+url   = "http://127.0.0.1:9292"
+# A model name from the server (`agent --models`). Set it in local.toml.
+model = ""
+max_steps = 10          # tool-call rounds per request before giving up
+think     = false       # false: ask the model to answer without a thinking phase
+timeout   = 600         # seconds; the first request also loads the model
+
+[agent]
+# Requests with 2+ parts ("switch to nord and open the battery panel"): a
+# planning hint up front and one self-check round before the answer.
+self_check = true
+# Free text put at the top of the system prompt: what this machine is and
+# where things live.
+about = ""
+
+[files]
+# read_file / list_dir / edit_file / write_file only touch paths under roots.
+roots = []
+# Readable, never written. Content read from here counts as outside content.
+read_roots = []
+# Never read or written, even under a root (glob on the resolved path).
+deny = ["~/.ssh/*", "~/.gnupg/*", "**/.env", "**/.env.*", "**/.envrc"]
+# Readable, never written. The agent's own config and code are always in this
+# set, whatever is listed here.
+deny_write = []
+
+[commands]
+# Whitelist by argv prefix (shlex-split, no shell, no pipes or globs).
+# safe: run without asking.  confirm: ask first.  Anything else: refused.
+safe    = ["uptime", "free -h", "df -h"]
+confirm = []
+# Refused anywhere in argv (glob): file-writing or never-ending flags.
+deny_args = ["--output*", "--exec*", "--upload-pack*", "--vacuum*", "--rotate", "--flush", "-f", "--follow", "--watch"]
+# Commands whose path arguments must be under the file roots.
+path_args = ["ls"]
+timeout = 60            # seconds per command
+
+# First word -> the command it stands for, e.g. dotfiles = "git --git-dir=..."
+[commands.aliases]
+
+[log]
+dir = "~/.local/state/computer-agent"    # actions.jsonl (every tool call) + backups/
