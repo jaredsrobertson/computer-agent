@@ -143,10 +143,10 @@ class Documents(Base):
 class Sandbox(Base):
     def test_runs_python_through_bwrap_with_limits(self):
         # Stand-in bwrap: drops its own options and runs the command at the end.
-        stub(self.bin, "bwrap", 'printf "%s\\n" "$@" > "$BWRAP_ARGS"\nwhile [ "$1" != "-I" ]; do shift; done\n'
-                               f'exec {sys.executable} "$@"\n')
+        stub(self.bin, "bwrap", 'printf "%s\\n" "$@" > "$BWRAP_ARGS"\nwhile [ "$2" != "-I" ]; do shift; done\n'
+                               'exec "$@"\n')
         os.environ["BWRAP_ARGS"] = str(self.home / "bwrap.args")
-        s = self.session()
+        s = self.session(python={"interpreter": sys.executable})
         self.assertIn("python", s.tools())
         code = "import resource\nprint(6*7, resource.getrlimit(resource.RLIMIT_CPU))"
         out = dispatch(Turn(s), "python", {"code": code})
@@ -154,20 +154,34 @@ class Sandbox(Base):
         args = (self.home / "bwrap.args").read_text().split("\n")
         for flag in ("--unshare-all", "--clearenv", "--die-with-parent"):
             self.assertIn(flag, args)
+        self.assertEqual(args[-4:-1], [str(Path(sys.executable).resolve()), "-I", "-"])    # the real file, not a link
         self.assertEqual(args[args.index("--tmpfs") + 1], "/tmp")
         hidden = [args[i + 1] for i, a in enumerate(args) if a == "--tmpfs"]
         self.assertTrue(hidden and all(Path(d).is_dir() for d in hidden))       # never a missing directory
         self.assertEqual(s.outside, [])
         self.assertIn("(no output", dispatch(Turn(s), "python", {"code": "x = 1"}))
 
+    def test_system_python_needs_no_home_mapping(self):
+        from computer_agent.tools.sandbox import argv
+        a = argv("bwrap", "/usr/bin/python3")
+        binds = [a[i + 1] for i, x in enumerate(a) if x == "--ro-bind"]
+        self.assertEqual(binds, ["/"])
+        venv = self.home / "venv/bin"
+        venv.mkdir(parents=True)
+        os.symlink(sys.executable, venv / "python")                 # like a venv: a link to the real one
+        a = argv("bwrap", str(venv / "python"))
+        self.assertEqual(a[-3], str(Path(sys.executable).resolve()))
+
     def test_a_sandbox_failure_is_an_error(self):
         stub(self.bin, "bwrap", 'echo "bwrap: Can\'t mkdir /media: Read-only file system" >&2; exit 1\n')
-        out = dispatch(Turn(self.session()), "python", {"code": "print(1)"})
+        out = dispatch(Turn(self.session(python={"interpreter": sys.executable})), "python", {"code": "print(1)"})
         self.assertEqual(out, "ERROR: sandbox could not start: bwrap: Can't mkdir /media: Read-only file system")
 
-    def test_not_offered_without_bwrap_or_when_off(self):
-        os.environ["PATH"] = str(self.bin)
-        self.assertNotIn("python", self.session().tools())
+    def test_not_offered_without_bwrap_or_interpreter(self):
+        stub(self.bin, "bwrap", "exit 0\n")
+        self.assertNotIn("python", self.session(python={"interpreter": "/nonexistent/python3"}).tools())
+        os.environ["PATH"] = str(self.home / "empty")
+        self.assertNotIn("python", self.session(python={"interpreter": sys.executable}).tools())
 
 
 class Coding(Base):

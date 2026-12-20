@@ -109,6 +109,7 @@ max_pages = 50          # read_document: PDF pages read (pdftotext)
 [python]
 # python tool: bubblewrap sandbox, no network, empty home and /tmp.
 enabled   = true
+interpreter = "/usr/bin/python3"   # the system's (outside the hidden home); its packages are what the code gets
 timeout   = 30          # CPU seconds
 memory_mb = 2048
 

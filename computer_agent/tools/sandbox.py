@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 from ..guard import Refused
@@ -15,19 +14,23 @@ from ..registry import STRING, Own, Turn, tool
 HIDDEN = ("/tmp", "/run", "/home", "/root", "/mnt", "/media", "/srv", "/var")
 
 
-def argv(bwrap: str) -> list[str]:
-    pythons = sorted({str(Path(p).resolve()) for p in (sys.prefix, sys.base_prefix, sys.exec_prefix)})
+def argv(bwrap: str, interpreter: str) -> list[str]:
+    """The system's Python by default: it lives under /usr, which the sandbox
+    sees read-only, so nothing of the user's home has to be mapped back in.
+    (A venv's python is a symlink into the home directory, which is hidden.)"""
+    exe = Path(interpreter).resolve()
     out = [bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
     # Empty over each directory that exists. A missing one cannot be mounted
     # over: bwrap would have to create it in the read-only root, and fail.
     for d in HIDDEN:
         if Path(d).is_dir() and not Path(d).is_symlink():
             out += ["--tmpfs", d]
-    for p in pythons:                   # the interpreter may live under /home (a venv): map it back
-        out += ["--ro-bind", p, p]
+    if any(Path(d) in exe.parents for d in HIDDEN):     # an interpreter in a hidden place: map its install back
+        prefix = str(exe.parent.parent)
+        out += ["--ro-bind", prefix, prefix]
     return out + ["--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
                   "--setenv", "HOME", "/tmp", "--setenv", "PATH", "/usr/bin", "--setenv", "LANG", "C.UTF-8",
-                  "--chdir", "/tmp", sys.executable, "-I", "-"]
+                  "--chdir", "/tmp", str(exe), "-I", "-"]
 
 
 def prelude(cfg: dict) -> str:
@@ -40,7 +43,8 @@ def prelude(cfg: dict) -> str:
 @tool("python", "Run Python code in a sandbox (no network, no access to the user's files) and get its printed "
       "output. For calculations, conversions, parsing text already in the conversation. print() what you need.",
       {"code": STRING}, ("code",), trusted=True,
-      when=lambda cfg: bool(cfg["python"].get("enabled")) and bool(shutil.which("bwrap")),
+      when=lambda cfg: bool(cfg["python"].get("enabled")) and bool(shutil.which("bwrap"))
+      and Path(cfg["python"]["interpreter"]).exists(),
       hint="python for exact calculations (dates, units, math).")
 def python(turn: Turn, code: str) -> str:
     cfg = turn.cfg["python"]
@@ -48,7 +52,7 @@ def python(turn: Turn, code: str) -> str:
     if not bwrap:
         raise Refused("bubblewrap (bwrap) is not installed: no sandbox, so no python tool")
     try:
-        r = subprocess.run(argv(bwrap), input=prelude(cfg) + code, capture_output=True, text=True,
+        r = subprocess.run(argv(bwrap, cfg["interpreter"]), input=prelude(cfg) + code, capture_output=True, text=True,
                            timeout=int(cfg["timeout"]) + 5)
     except subprocess.TimeoutExpired:
         return f"ERROR: stopped after {cfg['timeout']} s"
