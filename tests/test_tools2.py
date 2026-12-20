@@ -155,8 +155,15 @@ class Sandbox(Base):
         for flag in ("--unshare-all", "--clearenv", "--die-with-parent"):
             self.assertIn(flag, args)
         self.assertEqual(args[args.index("--tmpfs") + 1], "/tmp")
+        hidden = [args[i + 1] for i, a in enumerate(args) if a == "--tmpfs"]
+        self.assertTrue(hidden and all(Path(d).is_dir() for d in hidden))       # never a missing directory
         self.assertEqual(s.outside, [])
         self.assertIn("(no output", dispatch(Turn(s), "python", {"code": "x = 1"}))
+
+    def test_a_sandbox_failure_is_an_error(self):
+        stub(self.bin, "bwrap", 'echo "bwrap: Can\'t mkdir /media: Read-only file system" >&2; exit 1\n')
+        out = dispatch(Turn(self.session()), "python", {"code": "print(1)"})
+        self.assertEqual(out, "ERROR: sandbox could not start: bwrap: Can't mkdir /media: Read-only file system")
 
     def test_not_offered_without_bwrap_or_when_off(self):
         os.environ["PATH"] = str(self.bin)

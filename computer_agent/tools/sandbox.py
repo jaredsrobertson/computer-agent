@@ -12,12 +12,17 @@ from pathlib import Path
 from ..guard import Refused
 from ..registry import STRING, Own, Turn, tool
 
+HIDDEN = ("/tmp", "/run", "/home", "/root", "/mnt", "/media", "/srv", "/var")
+
 
 def argv(bwrap: str) -> list[str]:
     pythons = sorted({str(Path(p).resolve()) for p in (sys.prefix, sys.base_prefix, sys.exec_prefix)})
-    out = [bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
-           "--tmpfs", "/tmp", "--tmpfs", "/run", "--tmpfs", "/home", "--tmpfs", "/root",
-           "--tmpfs", "/mnt", "--tmpfs", "/media", "--tmpfs", "/var"]
+    out = [bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
+    # Empty over each directory that exists. A missing one cannot be mounted
+    # over: bwrap would have to create it in the read-only root, and fail.
+    for d in HIDDEN:
+        if Path(d).is_dir() and not Path(d).is_symlink():
+            out += ["--tmpfs", d]
     for p in pythons:                   # the interpreter may live under /home (a venv): map it back
         out += ["--ro-bind", p, p]
     return out + ["--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
@@ -47,5 +52,7 @@ def python(turn: Turn, code: str) -> str:
                            timeout=int(cfg["timeout"]) + 5)
     except subprocess.TimeoutExpired:
         return f"ERROR: stopped after {cfg['timeout']} s"
+    if r.stderr.startswith("bwrap:"):           # the sandbox itself failed, the code never ran
+        return f"ERROR: sandbox could not start: {r.stderr.strip()[:500]}"
     out = (r.stdout + (("\n[stderr]\n" + r.stderr) if r.stderr.strip() else "")).strip()
     return Own(f"exit {r.returncode}\n{out or '(no output: print() what you need)'}")
