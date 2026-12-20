@@ -4,8 +4,9 @@ A local desktop agent. A model served by llama.cpp (through llama-swap) works
 through a small set of tools; what those tools may touch is decided in code,
 not by the model.
 
-Status: core, model client, agent loop, file tools and `run_command`. Desktop
-control, web, documents, memory, MCP, voice and the installer follow.
+Status: core, model client, agent loop, file tools, commands (local, remote,
+shell), desktop control, music, reminders. Web, documents, memory, MCP, voice
+and the installer follow.
 
 ## Run
 
@@ -23,7 +24,7 @@ Three TOML layers, later wins (tables merge, lists are replaced):
 
 1. `computer_agent/defaults.toml`: every key, with comments
 2. `~/.config/computer-agent/config.toml`: the desktop (file roots, command
-   whitelist); lives with the dotfiles
+   whitelist, apps, panels); lives with the dotfiles
 3. `~/.config/computer-agent/local.toml`: this machine (model names)
 
 ## Guardrails
@@ -31,8 +32,11 @@ Three TOML layers, later wins (tables merge, lists are replaced):
 - **Paths** are resolved, symlinks included, then checked against
   `[files].roots` (read and write), `read_roots` (read), `deny` and
   `deny_write`. The agent's own config directory and code are never writable.
-- **Commands** run without a shell and only when their first words are
-  whitelisted: `safe` runs, `confirm` asks, anything else is refused.
+- **Commands** run without a shell and only when the whole command fits a
+  whitelist entry: its fixed first words and, word by word, what the entry
+  lets follow (`systemctl --user status NAME`, `dotfiles diff [--stat] PATH...`).
+  An argument the entry does not provide for is refused. `safe` entries run,
+  `confirm` entries ask.
 - **Writes** show a diff, ask, and back up the old file first.
 - **Outside content**: after the conversation has read text the user did not
   write (a download, later a web page), every tool that can send data off the
@@ -41,4 +45,5 @@ Three TOML layers, later wins (tables merge, lists are replaced):
 
 ## Tests
 
-    python -m unittest discover -s tests
+    python -m unittest discover -s tests      # no model needed
+    agent --eval                              # real model: right tool per request? runs nothing

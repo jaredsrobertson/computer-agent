@@ -214,7 +214,7 @@ ACTIONS = {"workspace": _workspace, "move_window": _move_window, "windows": _win
       "active window to workspace `value`. windows: list open windows. volume: output volume `value` 0-100. "
       "mute: toggle output mute. brightness: screen `value` 0-100. power_mode: `value` low|balanced|max|"
       "gaming-on|gaming-off. transparency: look of ALL windows, `value` solid|blur|glass. window_transparency: "
-      "look of the FOCUSED window only, `value` solid|blur|glass, or auto to follow the other windows again. "
+      "look of the FOCUSED window only, `value` solid|blur|glass, or auto (reset: follow the other windows). "
       "lock: lock the screen. screen_off: turn "
       "displays off.",
       {"action": {"type": "string", "enum": list(ACTIONS)},

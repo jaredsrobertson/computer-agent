@@ -3,7 +3,7 @@ approves the rest. Enforced here, in code; the model cannot talk its way past.
 
   paths     resolved (symlinks followed), then checked against the roots and
             the deny lists
-  commands  argv prefix must be whitelisted as safe or confirm; no shell
+  commands  must match a whitelist entry, arguments included; no shell
   confirm   a function supplied by the front end (keyboard or voice)
 """
 
@@ -15,7 +15,8 @@ import shlex
 from collections.abc import Callable
 from pathlib import Path
 
-from .config import CODE_DIR, CONFIG_DIR, xpath
+from .config import CODE_DIR, CONFIG_DIR, HOME, xpath
+from .whitelist import Entry, NoMatch
 
 Confirm = Callable[..., bool]     # confirm(summary, keyboard=False) -> bool
 
@@ -43,13 +44,12 @@ class Guard:
         self.deny_write = [os.path.expanduser(d) for d in files.get("deny_write", [])]
         # The agent's own settings and code: writing them would let one
         # approved edit widen every later permission.
-        self.protected = [p.resolve() for p in (protected if protected is not None else [CONFIG_DIR, CODE_DIR])]
+        own = [CONFIG_DIR, CODE_DIR, HOME / ".local/bin/agent"]
+        self.protected = [p.resolve() for p in (protected if protected is not None else own)]
 
         commands = cfg["commands"]
-        self.safe = [shlex.split(c) for c in commands.get("safe", [])]
-        self.confirm_list = [shlex.split(c) for c in commands.get("confirm", [])]
-        self.deny_args = commands.get("deny_args", [])
-        self.path_args = set(commands.get("path_args", []))
+        self.safe = [Entry.parse(c) for c in commands.get("safe", [])]
+        self.confirm_list = [Entry.parse(c) for c in commands.get("confirm", [])]
 
         self.workdirs = [xpath(d) for d in cfg.get("coding", {}).get("workdirs", [])]
         self._confirm = confirm
@@ -84,30 +84,24 @@ class Guard:
 
     # --- commands -------------------------------------------------------------
     def classify(self, argv: list[str]) -> str:
-        """'safe' or 'confirm'; raises Refused for everything else."""
+        """'safe' or 'confirm'; raises Refused for everything else. The whole
+        command must fit an entry: its first words and every argument after."""
         if not argv:
             raise Refused("empty command")
-        for arg in argv:
-            if any(fnmatch.fnmatch(arg, pat) for pat in self.deny_args):
-                raise Refused(f"argument {arg!r} is denied")
-
-        def listed(prefixes: list[list[str]]) -> bool:
-            return any(argv[: len(p)] == p for p in prefixes)
-
-        # confirm wins when both match: it is the longer, riskier prefix
-        if listed(self.confirm_list):
-            tier = "confirm"
-        elif listed(self.safe):
-            tier = "safe"
-        else:
-            raise Refused(f"`{shlex.join(argv)}` is not whitelisted ([commands] in the config)")
-        if argv[0] in self.path_args:
-            paths = [a for a in argv[1:] if not a.startswith("-")]
-            if not paths:
-                raise Refused(f"{argv[0]} needs a path under the allowed roots")
-            for a in paths:
-                self.path(a, read=True)
-        return tier
+        near: list[tuple[str, str]] = []      # (entry, why not) for entries that start like argv
+        for tier, entries in (("confirm", self.confirm_list), ("safe", self.safe)):     # confirm wins
+            for entry in entries:
+                if not entry.starts(argv):
+                    continue
+                try:
+                    entry.check(argv, lambda p: self.path(p, read=True))
+                    return tier
+                except NoMatch as e:
+                    near.append((entry.text, str(e)))
+        if near:
+            forms = "; ".join(f"`{text}`" for text, _ in near)
+            raise Refused(f"`{shlex.join(argv)}`: {near[0][1]}. Allowed forms: {forms}")
+        raise Refused(f"`{shlex.join(argv)}` is not whitelisted ([commands] in the config)")
 
     # --- approval -------------------------------------------------------------
     def ask(self, summary: str, keyboard: bool = False) -> bool:

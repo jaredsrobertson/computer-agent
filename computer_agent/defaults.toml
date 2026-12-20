@@ -5,7 +5,8 @@
 #      with the dotfiles: file roots, command whitelist, apps, panels)
 #   3. ~/.config/computer-agent/local.toml    this machine only (untracked:
 #      model names, peer host, MCP servers)
-# Tables merge key by key; lists and values are replaced.
+# Tables merge key by key; lists and values are replaced, except the two
+# deny lists under [files], which add up: a later layer cannot drop an entry.
 # =============================================================================
 
 [llm]
@@ -37,14 +38,14 @@ deny = ["~/.ssh/*", "~/.gnupg/*", "**/.env", "**/.env.*", "**/.envrc"]
 deny_write = []
 
 [commands]
-# Whitelist by argv prefix (shlex-split, no shell, no pipes or globs).
-# safe: run without asking.  confirm: ask first.  Anything else: refused.
+# Whitelist (no shell, no pipes or globs). An entry is the command's fixed
+# first words plus what may follow; anything an entry does not provide for is
+# refused. Placeholders: NAME, NUMBER, PATH (checked against the file roots),
+# TEXT; NAME? is optional, PATH... is zero or more, [--flag] and [-n NUMBER]
+# are optional flags.
+# safe: run without asking.  confirm: ask first.
 safe    = ["uptime", "free -h", "df -h"]
 confirm = []
-# Refused anywhere in argv (glob): file-writing or never-ending flags.
-deny_args = ["--output*", "--exec*", "--upload-pack*", "--vacuum*", "--rotate", "--flush", "-f", "--follow", "--watch"]
-# Commands whose path arguments must be under the file roots.
-path_args = ["ls"]
 timeout = 60            # seconds per command
 
 # First word -> the command it stands for, e.g. dotfiles = "git --git-dir=..."

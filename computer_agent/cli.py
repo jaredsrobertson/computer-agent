@@ -6,6 +6,7 @@
     agent --model NAME          any of the above with another model
     agent --models              models the server offers
     agent --check               health check
+    agent --eval [FILE]         replay check: right tool for each request? (evals/cases.toml)
 
 REPL: /model NAME, /models, /chat, /tools, /clear, /help.
 """
@@ -14,8 +15,9 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
-from . import config, desktop_env, prompt, tools  # noqa: F401  (tools: registers them)
+from . import config, desktop_env, evals, prompt, tools  # noqa: F401  (tools: registers them)
 from .agent import Agent
 from .guard import Guard
 from .llm import LLM, LLMError
@@ -84,6 +86,8 @@ def check(cfg: dict, llm: LLM) -> int:
 
     print(f"  ·    machine: {prompt.machine()}")
     print(f"  ·    config: {', '.join(cfg['_layers'])}")
+    for path, keys in config.unknown_keys().items():
+        print(f"  warn {path}: not used by this version (typo, or a part not built yet): {', '.join(keys)}")
     result("file roots set", bool(cfg["files"]["roots"]), "" if cfg["files"]["roots"] else
            f"[files].roots is empty: no {config.CONFIG_DIR}/config.toml?")
     try:
@@ -153,6 +157,8 @@ def main() -> int:
     ap.add_argument("--model", help="override [llm].model")
     ap.add_argument("--models", action="store_true", help="list the server's models")
     ap.add_argument("--check", action="store_true", help="health check")
+    ap.add_argument("--eval", nargs="?", const=str(config.CODE_DIR / "evals/cases.toml"), metavar="FILE",
+                    help="replay check against the real model; nothing is executed")
     a = ap.parse_args()
 
     cfg = config.load()
@@ -170,6 +176,8 @@ def main() -> int:
 
         log = ActionLog(cfg)
         session = Session(cfg, Guard(cfg, tty_confirm), log, llm)
+        if a.eval:
+            return evals.run(Path(a.eval), llm, session)
         log.write(tool="session", args={"mode": "chat" if a.chat else "text", "model": llm.model})
 
         def make_agent(chat: bool) -> Agent:

@@ -14,14 +14,50 @@ DEFAULTS = Path(__file__).with_name("defaults.toml")
 OUT_LIMIT = 12_000  # chars of tool output handed back to the model
 
 
-def merge(base: dict, over: dict) -> dict:
-    """Tables merge key by key; everything else is replaced."""
+# Safety lists: every layer adds, none removes.
+UNION = {("files", "deny"), ("files", "deny_write")}
+# Tables whose keys are the user's own names.
+OPEN = {("apps",), ("commands", "aliases"), ("desktop", "calls"), ("desktop", "panels"),
+        ("desktop", "panel_aliases"), ("desktop", "scripts")}
+
+
+def merge(base: dict, over: dict, path: tuple = ()) -> dict:
+    """Tables merge key by key; everything else is replaced, except UNION."""
     for key, value in over.items():
+        here = (*path, key)
         if isinstance(value, dict) and isinstance(base.get(key), dict):
-            merge(base[key], value)
+            merge(base[key], value, here)
+        elif here in UNION and isinstance(base.get(key), list):
+            base[key] = base[key] + [v for v in value if v not in base[key]]
         else:
             base[key] = value
     return base
+
+
+def _unknown(known: dict, given: dict, path: tuple = ()) -> list[str]:
+    out = []
+    for key, value in given.items():
+        here = (*path, key)
+        if key not in known:
+            out.append(".".join(here))
+        elif isinstance(value, dict) and isinstance(known[key], dict) and here not in OPEN:
+            out += _unknown(known[key], value, here)
+    return out
+
+
+def unknown_keys(config_dir: Path = CONFIG_DIR) -> dict[str, list[str]]:
+    """Per user layer: keys that defaults.toml does not have (a typo, or a
+    setting for a part that is not built)."""
+    with open(DEFAULTS, "rb") as f:
+        known = tomllib.load(f)
+    found = {}
+    for path in layers(config_dir)[1:]:
+        if path.exists():
+            with open(path, "rb") as f:
+                extra = _unknown(known, tomllib.load(f))
+            if extra:
+                found[str(path)] = extra
+    return found
 
 
 def layers(config_dir: Path = CONFIG_DIR) -> list[Path]:

@@ -66,6 +66,36 @@ class Client(Base):
         self.assertEqual(self.llm.once("sys", "user"), "one shot")
         self.assertEqual(self.llm.embed(["a", "bbb"], "e"), [[1.0], [3.0]])       # server order is reversed
 
+    def test_broken_or_short_stream_is_an_error(self):
+        self.start([])
+        import json
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        def serve(body: bytes):
+            class H(BaseHTTPRequestHandler):
+                def log_message(self, *a):
+                    pass
+
+                def do_POST(self):
+                    self.rfile.read(int(self.headers["Content-Length"]))
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+            threading.Thread(target=httpd.serve_forever, daemon=True).start()
+            self.addCleanup(httpd.shutdown)
+            return f"http://127.0.0.1:{httpd.server_port}"
+
+        good = "data: " + json.dumps({"choices": [{"delta": {"content": "half an ans"}}]}) + "\n\n"
+        self.llm.url = serve((good + "data: {not json\n\n").encode())
+        with self.assertRaisesRegex(LLMError, "broke off"):
+            self.llm.chat([])
+        self.llm.url = serve(good.encode())                 # no [DONE]
+        with self.assertRaisesRegex(LLMError, "ended early"):
+            self.llm.chat([])
+
     def test_errors_are_readable(self):
         self.start([])
         with self.assertRaisesRegex(LLMError, "HTTP 500"):
@@ -73,6 +103,23 @@ class Client(Base):
         self.llm.url = "http://127.0.0.1:9"
         with self.assertRaisesRegex(LLMError, "cannot reach the model server"):
             self.llm.models()
+
+
+class Evals(unittest.TestCase):
+    def test_judge(self):
+        from computer_agent.evals import judge
+        case = {"tool": "desktop", "args": {"action": "volume", "value": ["30", "30%"]}}
+        self.assertEqual(judge(case, "desktop", {"action": "Volume ", "value": 30}), "")
+        self.assertEqual(judge(case, "desktop", {"action": "volume", "value": "40"}), "value='40'")
+        self.assertEqual(judge(case, "music", {}), "called music")
+        self.assertEqual(judge(case, None, None), "no tool call")
+        self.assertEqual(judge({"tool": ["a", "b"]}, "b", {"x": 1}), "")
+
+    def test_shipped_cases_parse(self):
+        import tomllib
+        from pathlib import Path
+        cases = tomllib.loads((Path(__file__).parent.parent / "evals/cases.toml").read_text())["case"]
+        self.assertTrue(all("ask" in c and "tool" in c for c in cases))
 
 
 class Loop(Base):
@@ -137,7 +184,26 @@ class Loop(Base):
         self.assertEqual(Agent(self.llm, self.session).ask("hi"), NO_ANSWER)
         d = str(self.home / "cfgdir")
         self.start([call("list_dir", {"path": d})] * 3, llm={"max_steps": 3})
-        self.assertEqual(Agent(self.llm, self.session).ask("loop"), TOO_MANY)
+        said = []
+        self.assertEqual(Agent(self.llm, self.session).ask("loop", on_text=said.append), TOO_MANY)
+        self.assertEqual(said, [TOO_MANY])                  # shown, not only returned
+
+    def test_interrupted_or_failed_request_leaves_no_trace(self):
+        d = str(self.home / "cfgdir")
+        self.start([text("first"), call("list_dir", {"path": d})])
+        agent = Agent(self.llm, self.session)
+        agent.ask("one")
+        before = list(agent.messages)
+
+        def interrupt(*a, **k):
+            raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            agent.ask("two", on_tool=interrupt)             # Ctrl-C while a tool is about to run
+        self.assertEqual(agent.messages, before)
+        with self.assertRaises(LLMError):                   # server has no reply left: HTTP 500
+            agent.ask("three")
+        self.assertEqual(agent.messages, before)
 
     def test_clear_forgets_messages_and_outside_mark(self):
         self.start([text("a")])

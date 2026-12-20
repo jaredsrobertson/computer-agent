@@ -38,8 +38,9 @@ def _hint(cfg: dict) -> str:
     business, and telling a small model about it makes it talk instead of act."""
     c = cfg["commands"]
     allowed = "; ".join([*c.get("safe", []), *c.get("confirm", [])])
-    return ("Commands: run_command runs a command only if it starts with one of the allowed entries; more "
-            "arguments may follow. No shell: no pipes, globs, && or $VARS. Call it right away when one fits.\n"
+    return ("Commands: run_command runs only the forms below. UPPERCASE words are yours to fill in (NAME: a "
+            "unit, package or theme; PATH; NUMBER; TEXT), [..] is optional, nothing else may be added. No "
+            "shell: no pipes, globs, && or $VARS. Call it right away when one fits.\n"
             f"  Allowed: {allowed}")
 
 

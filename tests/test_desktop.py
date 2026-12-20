@@ -16,7 +16,7 @@ DESKTOP = {
     "apps": {"terminal": "kitty", "Files": "dolphin"},
     "shell": {"enabled": True},
     "peer": {"host": "desk", "user": ""},
-    "commands": {"safe": ["uptime", "dotfiles status"], "confirm": ["theme-switch"],
+    "commands": {"safe": ["uptime", "dotfiles status"], "confirm": ["theme-switch NAME"],
                  "aliases": {"dotfiles": "git --git-dir=.dotfiles --work-tree=."}},
     "desktop": {
         "ipc": "quickshell ipc call shell", "overview": "quickshell ipc -c overview call overview toggle",

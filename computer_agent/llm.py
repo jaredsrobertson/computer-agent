@@ -10,6 +10,7 @@ llama.cpp's llama-server). Standard library only.
 
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.error
 import urllib.request
@@ -82,14 +83,20 @@ class LLM:
 
     @staticmethod
     def _events(response) -> Iterator[dict]:
-        for line in response:
-            line = line.strip()
-            if not line.startswith(b"data:"):
-                continue
-            payload = line[5:].strip()
-            if payload == b"[DONE]":
-                return
-            yield json.loads(payload)
+        """Stream events up to [DONE]. A broken line or a stream that stops
+        short (model unloaded mid-reply) is an error, not a finished reply."""
+        try:
+            for line in response:
+                line = line.strip()
+                if not line.startswith(b"data:"):
+                    continue
+                payload = line[5:].strip()
+                if payload == b"[DONE]":
+                    return
+                yield json.loads(payload)
+        except (ValueError, OSError, http.client.HTTPException) as e:
+            raise LLMError(f"the model's reply broke off ({type(e).__name__}: {e})") from e
+        raise LLMError("the model's reply ended early (model unloaded or server restarted?)")
 
     # --- chat -----------------------------------------------------------------
     def _body(self, messages: list, tools: list | None, model: str | None, think: bool | None) -> dict:

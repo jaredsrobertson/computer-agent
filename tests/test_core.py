@@ -36,6 +36,25 @@ class ConfigLayers(Base):
         self.assertEqual(cfg["files"]["roots"], ["~/x"])
         self.assertEqual(len(cfg["_layers"]), 3)
 
+    def test_deny_lists_add_up_across_layers(self):
+        d = self.home / "conf"
+        d.mkdir()
+        (d / "config.toml").write_text('[files]\ndeny = ["~/a/*"]\ndeny_write = ["~/w/*"]\nroots = ["~/x"]\n')
+        (d / "local.toml").write_text('[files]\ndeny = ["~/b/*", "~/a/*"]\nroots = ["~/y"]\n')
+        files = config.load(d)["files"]
+        self.assertEqual(files["deny"][-2:], ["~/a/*", "~/b/*"])
+        self.assertIn("~/.ssh/*", files["deny"])                       # the defaults survive
+        self.assertEqual(files["deny_write"], ["~/w/*"])
+        self.assertEqual(files["roots"], ["~/y"])                      # ordinary lists are replaced
+
+    def test_unknown_keys_are_found(self):
+        d = self.home / "conf"
+        d.mkdir()
+        (d / "config.toml").write_text('[files]\ndeny_wite = []\n[apps]\nanything = "x"\n[desktop.calls]\nq = "r"\n')
+        (d / "local.toml").write_text('[llm]\nmodel = "m"\n[voice]\nwake = 1\n')
+        self.assertEqual(config.unknown_keys(d), {str(d / "config.toml"): ["files.deny_wite"],
+                                                  str(d / "local.toml"): ["voice"]})
+
     def test_defaults_alone_load(self):
         cfg = config.load(self.home / "missing")
         self.assertEqual(cfg["files"]["roots"], [])
@@ -96,32 +115,67 @@ class GuardPaths(Base):
 class GuardCommands(Base):
     def guard(self):
         return self.session(commands={
-            "safe": ["uptime", "systemctl --user status", "ls", "git status"],
-            "confirm": ["systemctl --user restart", "git status --danger"]}).guard
+            "safe": ["uptime", "systemctl --user status NAME", "pacman -Q NAME?", "ls [-l] [-a] PATH",
+                     "git status", "git diff [--stat] [--cached] PATH...", "journalctl -u NAME [-n NUMBER] [-b]"],
+            "confirm": ["systemctl --user restart NAME", "git status --danger", "git add PATH PATH...",
+                        "git commit -m TEXT", "notify-send TEXT TEXT?"]}).guard
 
     def test_tiers(self):
         g = self.guard()
         self.assertEqual(g.classify(["uptime"]), "safe")
-        self.assertEqual(g.classify(["systemctl", "--user", "status", "x"]), "safe")
+        self.assertEqual(g.classify(["systemctl", "--user", "status", "foo@1.service"]), "safe")
         self.assertEqual(g.classify(["systemctl", "--user", "restart", "x"]), "confirm")
         self.assertEqual(g.classify(["git", "status", "--danger"]), "confirm")     # confirm wins
-        for argv in (["rm", "-rf", "/"], ["systemctl", "status"], ["uptimes"], []):
+        self.assertEqual(g.classify(["pacman", "-Q"]), "safe")
+        self.assertEqual(g.classify(["pacman", "-Q", "hyprland"]), "safe")
+        self.assertEqual(g.classify(["journalctl", "-u", "sshd", "-b", "-n", "50"]), "safe")
+        self.assertEqual(g.classify(["git", "commit", "-m", "fix: a thing; with words"]), "confirm")
+        self.assertEqual(g.classify(["notify-send", "Title", "Body text"]), "confirm")
+        for argv in (["rm", "-rf", "/"], ["systemctl", "status", "x"], ["uptimes"], []):
             with self.assertRaises(Refused, msg=argv):
                 g.classify(argv)
 
-    def test_denied_arguments(self):
+    def test_nothing_may_follow_unless_the_entry_says_so(self):
         g = self.guard()
-        for argv in (["git", "status", "--output=/tmp/x"], ["uptime", "-f"], ["uptime", "--follow"]):
+        cfgdir = str(self.home / "cfgdir")
+        for argv in (
+            ["uptime", "-p"], ["uptime", "x"],                              # exact entry
+            ["systemctl", "--user", "status"],                              # name missing
+            ["systemctl", "--user", "status", "a", "b"],                    # one name only
+            ["systemctl", "--user", "status", "-H", "otherhost"],           # flag not listed
+            ["systemctl", "--user", "status", "a/../b"],                    # not a name
+            ["pacman", "-Q", "a", "b"],
+            ["journalctl", "-u", "sshd", "-n", "x"], ["journalctl", "-u", "sshd", "-n"],
+            ["journalctl", "-u", "sshd", "-f"], ["journalctl", "-u", "sshd", "--output=/tmp/x"],
+            ["git", "diff", "--no-index", "/dev/null", cfgdir],             # the flag that read any file
+            ["git", "diff", "--stat", "--stat", cfgdir],                    # a flag once
+            ["git", "commit", "-m", "--amend"], ["git", "commit", "-m", "x", "extra"],
+            ["git", "add"],                                                 # at least one path
+            ["notify-send", "a", "b", "c"],
+        ):
             with self.assertRaises(Refused, msg=argv):
                 g.classify(argv)
+        with self.assertRaisesRegex(Refused, "Allowed forms: `git diff"):
+            g.classify(["git", "diff", "--no-index", "x"])
 
     def test_path_arguments_stay_in_the_roots(self):
         g = self.guard()
-        self.assertEqual(g.classify(["ls", "-la", str(self.home / "cfgdir")]), "safe")
-        self.assertEqual(g.classify(["ls", str(self.home / "docs")]), "safe")
-        for argv in (["ls"], ["ls", "-la"], ["ls", str(self.home)], ["ls", str(self.home / "cfgdir"), "/etc"]):
+        cfgdir, docs = str(self.home / "cfgdir"), str(self.home / "docs")
+        self.assertEqual(g.classify(["ls", "-l", "-a", cfgdir]), "safe")
+        self.assertEqual(g.classify(["ls", docs]), "safe")
+        self.assertEqual(g.classify(["git", "diff", "--stat", cfgdir, docs]), "safe")
+        self.assertEqual(g.classify(["git", "diff"]), "safe")
+        self.assertEqual(g.classify(["git", "add", cfgdir, docs]), "confirm")
+        for argv in (["ls"], ["ls", "-l"], ["ls", str(self.home)], ["ls", cfgdir, "/etc"],
+                     ["git", "diff", "/dev/null", str(self.home / ".ssh/id_ed25519")],
+                     ["git", "add", cfgdir, "/etc/passwd"]):
             with self.assertRaises(Refused, msg=argv):
                 g.classify(argv)
+
+    def test_bad_entries_are_reported_at_start(self):
+        for entry in ("NAME", "git [oops]", "git NAME fixed", "git [--flag"):
+            with self.assertRaises(ValueError, msg=entry):
+                self.session(commands={"safe": [entry]})
 
 
 @tool("t_fetch", "test: reads outside content", {"q": {"type": "string"}}, ("q",), taints=True)
@@ -232,7 +286,7 @@ class FileTools(Base):
 class CommandTool(Base):
     def test_safe_confirm_refused_and_alias(self):
         s = self.session(answers=[True, False], commands={
-            "safe": ["echo hi", "say"], "confirm": ["echo risky"], "aliases": {"say": "echo said"}})
+            "safe": ["echo hi TEXT...", "say TEXT"], "confirm": ["echo risky"], "aliases": {"say": "echo said"}})
         self.assertEqual(dispatch(Turn(s), "run_command", {"command": "echo hi there"}), "exit 0\nhi there")
         self.assertEqual(dispatch(Turn(s), "run_command", {"command": "say more"}), "exit 0\nsaid more")
         self.assertEqual(self.asked, [])

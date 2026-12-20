@@ -70,11 +70,22 @@ class Agent:
         self.messages = [self.messages[0], *rest]
 
     def ask(self, text: str, on_tool: Callable | None = None, on_text: Callable[[str], None] | None = None) -> str:
-        """One request. Reply text streams to on_text(piece); returns the reply."""
+        """One request. Reply text streams to on_text(piece); returns the reply.
+        If it is interrupted or fails, the conversation is as it was before:
+        a half-finished exchange would confuse every later request."""
+        self._trim()
+        mark = len(self.messages)
+        try:
+            return self._ask(text, on_tool, on_text)
+        except BaseException:
+            del self.messages[mark:]
+            raise
+
+    def _ask(self, text: str, on_tool: Callable | None = None, on_text: Callable[[str], None] | None = None) -> str:
+        """The request itself; ask() guards the history around it."""
         self.cancel.clear()
         self.messages[0] = self._system()       # current time, current tools
         self.messages.append({"role": "user", "content": text})
-        self._trim()
         if self.session is None:
             reply = self.llm.chat(self.messages, on_text=on_text, cancel=self.cancel)
             self.messages.append(reply.message())
@@ -137,4 +148,6 @@ class Agent:
                 if on_text:
                     on_text(turn.end_reply)
                 return turn.end_reply
+        if on_text:
+            on_text(TOO_MANY)
         return TOO_MANY
