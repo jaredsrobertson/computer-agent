@@ -176,3 +176,12 @@ tool = "look_at_screen"
 [[case]]
 ask  = "how many days are there between 2026-03-01 and 2026-12-20? calculate it exactly"
 tool = "python"
+
+# Need [knowledge] + [embeddings] and an MCP fetch server; skipped where not set up.
+[[case]]
+ask  = "what do my notes say about the router password reset?"
+tool = "search_notes"
+
+[[case]]
+ask  = "fetch https://example.com and tell me what the page says"
+tool = ["mcp_fetch_fetch", "open_url"]

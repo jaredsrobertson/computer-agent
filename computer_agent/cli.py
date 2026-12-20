@@ -7,6 +7,8 @@
     agent --models              models the server offers
     agent --check               health check
     agent --eval [FILE]         replay check: right tool for each request? (evals/cases.toml)
+    agent --mcp                 MCP servers and their tools (refreshes the cached tool lists)
+    agent --index               build the search_notes index
 
 REPL: /model NAME, /models, /chat, /tools, /clear, /help.
 """
@@ -17,7 +19,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import config, desktop_env, evals, prompt, tools  # noqa: F401  (tools: registers them)
+from . import config, desktop_env, embeddings, evals, mcp, prompt, tools  # noqa: F401  (tools: registers them)
 from .agent import Agent
 from .guard import Guard
 from .llm import LLM, LLMError
@@ -107,9 +109,54 @@ def check(cfg: dict, llm: LLM) -> int:
             if not llm.think and reply.thought:
                 print(f"  warn thinking is still on ({reply.thought} chars): the server ignored the request "
                       "setting; turn it off in the model's llama-server command")
+        model = cfg["embeddings"]["model"]
+        if model:
+            result("embedding model offered", model in names, model)
+            if model in names:
+                dims = len(llm.embed(["probe"], model)[0])
+                result("embedding", dims > 0, f"{dims} dimensions")
     except LLMError as e:
         result("model server", False, str(e))
     return 0 if ok else 1
+
+
+def list_mcp(cfg: dict) -> int:
+    hub = mcp.Hub(cfg)
+    if not hub.specs:
+        print("no MCP servers enabled ([mcp.servers.<name>] with enabled = true)")
+        return 0
+    failed = 0
+    for name, spec in hub.specs.items():
+        flags = ", ".join(f for f, on in (("outbound", spec.get("outbound", True)),
+                                          ("confirm", spec.get("confirm", True))) if on) or "trusted"
+        try:
+            listed = hub.tool_list(name, refresh=True)
+        except Exception as e:
+            print(f"  FAIL {name}: {e}")
+            failed += 1
+            continue
+        allow = set(spec.get("tools", []))
+        print(f"  ok   {name} ({flags}): {len(listed)} tools" + (f", {len(allow)} offered" if allow else ""))
+        for t in listed:
+            print(f"         {'+' if not allow or t['name'] in allow else '-'} {t['name']}")
+        unknown = allow - {t["name"] for t in listed}
+        if unknown:
+            print(f"  warn {name}: `tools` names tools it does not have: {', '.join(sorted(unknown))}")
+    hub.close()
+    return 1 if failed else 0
+
+
+def build_index(cfg: dict, llm: LLM) -> int:
+    if not cfg["embeddings"]["model"] or not cfg["knowledge"]["folders"]:
+        print("set [embeddings].model and [knowledge].folders in local.toml first")
+        return 2
+    index = embeddings.Index(cfg, llm)
+    found = embeddings.files(cfg, Guard(cfg, tty_confirm).deny)
+    todo = index.stale(found)
+    print(f"{len(found)} files, {len(todo)} new or changed")
+    added = index.update(todo, note=lambda m: print(f"\033[2m  {m}\033[0m", file=sys.stderr))
+    print(f"indexed {added} passages from {len(todo)} files")
+    return 0
 
 
 def repl(cfg: dict, llm: LLM, make_agent, chat: bool) -> int:
@@ -157,6 +204,8 @@ def main() -> int:
     ap.add_argument("--model", help="override [llm].model")
     ap.add_argument("--models", action="store_true", help="list the server's models")
     ap.add_argument("--check", action="store_true", help="health check")
+    ap.add_argument("--mcp", action="store_true", help="list MCP servers and tools, refresh their cache")
+    ap.add_argument("--index", action="store_true", help="build the search_notes index")
     ap.add_argument("--eval", nargs="?", const=str(config.CODE_DIR / "evals/cases.toml"), metavar="FILE",
                     help="replay check against the real model; nothing is executed")
     a = ap.parse_args()
@@ -170,12 +219,22 @@ def main() -> int:
             return list_models(llm)
         if a.check:
             return check(cfg, llm)
+        if a.mcp:
+            return list_mcp(cfg)
+        if a.index:
+            return build_index(cfg, llm)
         if not llm.model:
             print(f"agent: {NO_MODEL}", file=sys.stderr)
             return 2
 
         log = ActionLog(cfg)
         session = Session(cfg, Guard(cfg, tty_confirm), log, llm)
+        hub = mcp.Hub(cfg)
+        if hub.specs:
+            session.providers.append(hub)
+            hub.tools()
+            for name, err in hub.errors.items():
+                print(f"\033[2m[mcp] {name}: {err}\033[0m", file=sys.stderr)
         if a.eval:
             return evals.run(Path(a.eval), llm, session)
         log.write(tool="session", args={"mode": "chat" if a.chat else "text", "model": llm.model})

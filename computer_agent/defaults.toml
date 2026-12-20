@@ -130,5 +130,35 @@ permission_mode = "acceptEdits"
 max_turns = 30
 timeout   = 1800
 
+[embeddings]
+# Model on the model server for search_notes (llama-swap entry with
+# `--embedding --pooling last`). Empty: off. Changing it re-embeds everything.
+model = ""
+index = "~/.local/state/computer-agent/index.sqlite"
+# Put before each search query; models trained with instructions need it, e.g.
+# Qwen3-Embedding: "Instruct: Given a search query, retrieve relevant passages that answer the query\nQuery: "
+query_prefix = ""
+
+[knowledge]
+# search_notes: these folders, searched by meaning. `agent --index` builds the
+# index; later changes are picked up on search, up to auto_index_files files.
+folders    = []
+extensions = [".md", ".txt", ".org", ".rst", ".pdf"]
+top_k      = 6
+auto_index_files = 20
+
+[mcp]
+# MCP servers (stdio), one table each:
+#   [mcp.servers.fetch]
+#   enabled  = true
+#   command  = "uvx"
+#   args     = ["mcp-server-fetch"]
+#   env      = {}            # extra environment
+#   tools    = []            # only these of its tools (default: all; fewer is better for small models)
+#   outbound = true          # it can send data off the machine: ask after outside content
+#   confirm  = true          # ask before every call
+#   timeout  = 60
+[mcp.servers]
+
 [log]
 dir = "~/.local/state/computer-agent"    # actions.jsonl (every tool call) + backups/

@@ -6,8 +6,9 @@ not by the model.
 
 Status: files (paged read, search, edit), commands (local, remote, shell),
 desktop control, music, reminders, web search, documents and screen (vision
-model, OCR fallback), python sandbox, saved notes, coding jobs (Claude Code).
-MCP, voice and the installer follow.
+model, OCR fallback), python sandbox, saved notes, coding jobs (Claude Code),
+MCP servers, search of the user's notes by meaning. Voice and the installer
+follow.
 
 ## Run
 
@@ -44,6 +45,10 @@ Three TOML layers, later wins (tables merge, lists are replaced):
 - **Outside content**: after the conversation has read text the user did not
   write (a download, later a web page), every tool that can send data off the
   machine asks first and shows exactly what it would send. `/clear` resets it.
+- **MCP servers** start on their first call (tool lists are cached; `agent
+  --mcp` refreshes). Their results are outside content; a server is treated as
+  able to send data out unless its config says `outbound = false`, and asks
+  before every call unless `confirm = false`.
 - Every tool call is logged to `~/.local/state/computer-agent/actions.jsonl`.
 
 ## Tests

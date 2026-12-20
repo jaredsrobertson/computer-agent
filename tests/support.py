@@ -58,7 +58,8 @@ class FakeServer:
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 outer.requests.append(body)
                 if self.path == "/v1/embeddings":
-                    data = [{"index": i, "embedding": [float(len(t))]} for i, t in enumerate(body["input"])]
+                    data = [{"index": i, "embedding": [t.count("cat") + 0.01, t.count("dog") + 0.01]}
+                            for i, t in enumerate(body["input"])]
                     return self._send(json.dumps({"data": list(reversed(data))}).encode())
                 if not outer.replies:
                     return self.send_error(500, "no scripted reply left")

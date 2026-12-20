@@ -70,7 +70,8 @@ class Client(Base):
         self.assertEqual(self.llm.models(), ["m-a", "m-b"])
         self.assertEqual(self.llm.running(), ["m-a"])
         self.assertEqual(self.llm.once("sys", "user"), "one shot")
-        self.assertEqual(self.llm.embed(["a", "bbb"], "e"), [[1.0], [3.0]])       # server order is reversed
+        # the server answers in reversed order; the client puts it back
+        self.assertEqual(self.llm.embed(["cat", "dog dog"], "e"), [[1.01, 0.01], [0.01, 2.01]])
 
     def test_broken_or_short_stream_is_an_error(self):
         self.start([])

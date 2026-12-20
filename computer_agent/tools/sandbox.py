@@ -40,8 +40,9 @@ def prelude(cfg: dict) -> str:
             f"_r.setrlimit(_r.RLIMIT_CPU, ({cpu}, {cpu}))\ndel _r\n")
 
 
-@tool("python", "Run Python code in a sandbox (no network, no access to the user's files) and get its printed "
-      "output. For calculations, conversions, parsing text already in the conversation. print() what you need.",
+@tool("python", "Run Python code in a sandbox and get its printed output. By design it has no network and no "
+      "access to the user's files (errors about those are expected, not faults). For calculations, conversions, "
+      "parsing text already in the conversation. print() what you need.",
       {"code": STRING}, ("code",), trusted=True,
       when=lambda cfg: bool(cfg["python"].get("enabled")) and bool(shutil.which("bwrap"))
       and Path(cfg["python"]["interpreter"]).exists(),
