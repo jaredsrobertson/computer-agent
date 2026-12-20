@@ -19,6 +19,10 @@ context   = 16384       # the model's context size in tokens (-c in its llama-se
 max_steps = 10          # tool-call rounds per request before giving up
 think     = false       # false: ask the model to answer without a thinking phase
 timeout   = 600         # seconds; the first request also loads the model
+# Sampling settings sent with every request (model-specific, so usually in
+# local.toml), e.g. Qwen3 without thinking: temperature 0.7, top_p 0.8, top_k 20.
+# Empty: the server's defaults.
+[llm.params]
 
 [agent]
 # A request that made two or more tool calls gets one self-check round

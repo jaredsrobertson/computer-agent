@@ -33,8 +33,9 @@ def _mine(turn: Turn, p: Path, text: str) -> str:
       "gives the file's total line count; for more, pass `offset` (first line to read).",
       {"path": STRING, "offset": {"type": "integer", "description": "first line, default 1"},
        "limit": {"type": "integer", "description": f"lines, default and maximum {PAGE}"}}, ("path",),
-      hint=lambda cfg: "Files: never guess a file name: search or list_dir first. read_file before editing (long "
-                       f"files come in parts). Roots: {_roots(cfg)}.")
+      hint=lambda cfg: "Files: a path the user gave is used as given; a file name you do not know is found with "
+                       "search or list_dir, never guessed. read_file before editing (long files come in parts). "
+                       f"Roots: {_roots(cfg)}.")
 def read_file(turn: Turn, path: str, offset: int = 1, limit: int = PAGE) -> str:
     p = turn.guard.path(path, read=True)
     if p.stat().st_size > MAX_READ:

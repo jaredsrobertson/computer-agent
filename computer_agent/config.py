@@ -17,7 +17,7 @@ OUT_LIMIT = 8_000   # chars of one tool result handed back to the model
 # Safety lists: every layer adds, none removes.
 UNION = {("files", "deny"), ("files", "deny_write")}
 # Tables whose keys are the user's own names.
-OPEN = {("apps",), ("commands", "aliases"), ("desktop", "calls"), ("desktop", "panels"),
+OPEN = {("apps",), ("llm", "params"), ("commands", "aliases"), ("desktop", "calls"), ("desktop", "panels"),
         ("desktop", "panel_aliases"), ("desktop", "scripts")}
 
 

@@ -63,6 +63,7 @@ class LLM:
         self.model = llm["model"]
         self.think = bool(llm.get("think", False))
         self.timeout = float(llm.get("timeout", 600))
+        self.params = dict(llm.get("params", {}))
 
     # --- transport ------------------------------------------------------------
     def _open(self, path: str, body: dict | None = None, timeout: float | None = None):
@@ -100,7 +101,7 @@ class LLM:
 
     # --- chat -----------------------------------------------------------------
     def _body(self, messages: list, tools: list | None, model: str | None, think: bool | None) -> dict:
-        body: dict = {"model": model or self.model, "messages": messages}
+        body: dict = {**self.params, "model": model or self.model, "messages": messages}
         if tools:
             body["tools"] = tools
         if not (self.think if think is None else think):

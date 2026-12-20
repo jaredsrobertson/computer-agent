@@ -54,6 +54,12 @@ class Client(Base):
         reply = self.llm.chat([])
         self.assertEqual((reply.calls[0].args, reply.calls[0].id), ({}, "call_0"))
 
+    def test_sampling_params_are_sent(self):
+        self.start([text("ok")], llm={"params": {"temperature": 0.7, "top_k": 20, "model": "not-this"}})
+        self.llm.chat([])
+        body = self.server.requests[0]
+        self.assertEqual((body["temperature"], body["top_k"], body["model"]), (0.7, 20, "m-a"))
+
     def test_thinking_can_be_left_on(self):
         self.start([text("ok")], llm={"think": True})
         self.llm.chat([])
