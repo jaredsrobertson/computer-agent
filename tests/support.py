@@ -87,6 +87,7 @@ def make_cfg(home: Path, **over) -> dict:
         "llm": {"model": "m-a"},
         "files": {"roots": [str(home / "cfgdir")], "read_roots": [str(home / "docs")]},
         "log": {"dir": str(home / "state")},
+        "memory": {"file": str(home / "state/memory.md")},
     })
     return config.merge(cfg, over)
 

@@ -10,8 +10,10 @@ llama.cpp's llama-server). Standard library only.
 
 from __future__ import annotations
 
+import base64
 import http.client
 import json
+import mimetypes
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
@@ -144,6 +146,16 @@ class LLM:
         """One call with a fresh context: no tools, no history."""
         body = self._body([{"role": "system", "content": system}, {"role": "user", "content": user}],
                           None, model, False)
+        data = self._json("/v1/chat/completions", body)
+        return (data["choices"][0]["message"].get("content") or "").strip()
+
+    def look(self, image, question: str, model: str | None = None) -> str:
+        """Ask a vision model about an image file. Fails with LLMError when the
+        model cannot take images."""
+        kind = mimetypes.guess_type(str(image))[0] or "image/png"
+        url = f"data:{kind};base64,{base64.b64encode(open(image, 'rb').read()).decode()}"
+        content = [{"type": "text", "text": question}, {"type": "image_url", "image_url": {"url": url}}]
+        body = self._body([{"role": "user", "content": content}], None, model, False)
         data = self._json("/v1/chat/completions", body)
         return (data["choices"][0]["message"].get("content") or "").strip()
 

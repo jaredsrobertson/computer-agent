@@ -1,3 +1,3 @@
 """Tool modules. Importing one registers its tools."""
 
-from . import commands, desktop, files, music, timers  # noqa: F401
+from . import coding, commands, desktop, documents, files, memory, music, sandbox, timers, web  # noqa: F401

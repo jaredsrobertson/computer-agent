@@ -70,9 +70,6 @@ host = ""
 user = ""               # empty: ssh config / current user
 connect_timeout = 8
 
-[web]
-# open_url: browser command, the URL is appended. Empty: no open_url.
-browser = ""
 
 # launch_app: name -> command, started through Hyprland. Names are what you say.
 [apps]
@@ -99,6 +96,38 @@ close_panels = []       # IPC functions that close every panel
 # Commands, arguments are appended: brightness <0-100>, power_mode <mode|status>,
 # transparency <global|window> <solid|blur|glass>, screen_off
 [desktop.scripts]
+
+[web]
+# open_url: browser command, the URL is appended. Empty: no open_url.
+browser = ""
+search  = true          # web_search (needs the optional ddgs package)
+search_results = 5
+
+[documents]
+max_pages = 50          # read_document: PDF pages read (pdftotext)
+
+[python]
+# python tool: bubblewrap sandbox, no network, empty home and /tmp.
+enabled   = true
+timeout   = 30          # CPU seconds
+memory_mb = 2048
+
+[memory]
+# Notes the agent keeps ("remember that ..."): one "- fact" per line, editable
+# by hand. The newest, up to max_chars, are shown in every system prompt.
+file      = "~/.local/state/computer-agent/memory.md"
+max_chars = 2000
+
+[coding]
+# coding tool: Claude Code headless (`claude -p`), approved at the keyboard.
+# Jobs run only in these directories or below (a missing one is created after
+# the approval). Empty: no coding tool. Set them in local.toml.
+bin       = "claude"
+workdirs  = []
+allowed_tools   = "Read,Grep,Glob,Edit,Write,Bash(git status:*),Bash(git diff:*),Bash(git log:*)"
+permission_mode = "acceptEdits"
+max_turns = 30
+timeout   = 1800
 
 [log]
 dir = "~/.local/state/computer-agent"    # actions.jsonl (every tool call) + backups/

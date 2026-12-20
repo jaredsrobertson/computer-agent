@@ -4,19 +4,22 @@ A local desktop agent. A model served by llama.cpp (through llama-swap) works
 through a small set of tools; what those tools may touch is decided in code,
 not by the model.
 
-Status: core, model client, agent loop, file tools, commands (local, remote,
-shell), desktop control, music, reminders. Web, documents, memory, MCP, voice
-and the installer follow.
+Status: files (paged read, search, edit), commands (local, remote, shell),
+desktop control, music, reminders, web search, documents and screen (vision
+model, OCR fallback), python sandbox, saved notes, coding jobs (Claude Code).
+MCP, voice and the installer follow.
 
 ## Run
 
-    uv venv && uv pip install -e .
+    uv venv && uv pip install -e '.[web]'      # [web]: web_search (ddgs)
     .venv/bin/agent --check
     .venv/bin/agent                       # REPL
     .venv/bin/agent "is quickshell running?"
     .venv/bin/agent --chat                # plain chat, no tools
 
 Needs a running OpenAI-compatible server (default `http://127.0.0.1:9292`).
+Optional programs: `bwrap` (python tool), `pdftotext` (PDFs), `grim` (screen),
+`tesseract` (OCR fallback), `claude` (coding jobs).
 
 ## Config
 

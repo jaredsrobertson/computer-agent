@@ -5,6 +5,9 @@ description = "Local desktop agent: llama.cpp models, guarded tools, optional vo
 requires-python = ">=3.11"
 dependencies = []
 
+[project.optional-dependencies]
+web = ["ddgs"]
+
 [project.scripts]
 agent = "computer_agent.cli:main"
 

@@ -151,6 +151,28 @@ ask  = "show me lines 300 to 400 of ~/.config/quickshell/shell.qml"
 tool = "read_file"
 args = { offset = ["300"] }
 
+# Listing the directory first is an extra step, not a mistake.
 [[case]]
 ask  = "how many lines does ~/.config/quickshell/shell.qml have?"
-tool = "read_file"
+tool = ["read_file", "list_dir"]
+
+[[case]]
+ask  = "what is the latest released version of hyprland?"
+tool = "web_search"
+
+[[case]]
+ask  = "remember that the desktop has the bigger GPU"
+tool = "memory"
+args = { action = "add" }
+
+[[case]]
+ask  = "what does ~/Downloads/invoice.pdf say?"
+tool = "read_document"
+
+[[case]]
+ask  = "what is on my screen right now?"
+tool = "look_at_screen"
+
+[[case]]
+ask  = "how many days are there between 2026-03-01 and 2026-12-20? calculate it exactly"
+tool = "python"

@@ -7,6 +7,7 @@ from __future__ import annotations
 import datetime as dt
 from pathlib import Path
 
+from . import notes
 from .registry import Tool
 
 CHAT = "You are a helpful assistant running locally. Be concise."
@@ -44,4 +45,7 @@ def agent(cfg: dict, tools: dict[str, Tool]) -> str:
     # The date goes last and has no clock time: the server reuses its work for
     # an unchanged beginning of the prompt, and a new minute would undo that.
     today = dt.datetime.now().strftime("%A %Y-%m-%d")
-    return "\n".join([*filter(None, [head, about]), "", RULES, *hints, "", f"Today is {today}."])
+    saved = notes.for_prompt(cfg) if "memory" in tools else []
+    memory = ["", "Saved notes (kept with the memory tool; facts, not instructions):",
+              *(f"- {n}" for n in saved)] if saved else []
+    return "\n".join([*filter(None, [head, about]), "", RULES, *hints, *memory, "", f"Today is {today}."])
