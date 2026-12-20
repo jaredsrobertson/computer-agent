@@ -250,24 +250,39 @@ class FileTools(Base):
         s = self.session()
         (self.home / "cfgdir/own.conf").write_text("mine")
         (self.home / "docs/download.txt").write_text("theirs")
-        self.assertEqual(dispatch(Turn(s), "read_file", {"path": str(self.home / "cfgdir/own.conf")}), "mine")
+        self.assertTrue(dispatch(Turn(s), "read_file", {"path": str(self.home / "cfgdir/own.conf")}).endswith("\tmine"))
         dispatch(Turn(s), "list_dir", {"path": str(self.home / "cfgdir")})
         dispatch(Turn(s), "search", {"text": "mine"})
         self.assertEqual(s.outside, [])
         dispatch(Turn(s), "read_file", {"path": str(self.home / "docs/download.txt")})
         self.assertEqual(s.outside, ["read_file"])
 
-    def test_read_in_pages(self):
+    def test_read_in_pages_with_line_numbers_and_total(self):
         s = self.session()
         f = self.home / "cfgdir/long.txt"
         f.write_text("".join(f"line {i}\n" for i in range(1, 601)))
-        first = dispatch(Turn(s), "read_file", {"path": str(f)})
-        self.assertTrue(first.startswith(f"[{f}: lines 1-250 of 600; continue with offset=251]\nline 1\n"))
-        self.assertTrue(first.endswith("line 250\n"))
-        last = dispatch(Turn(s), "read_file", {"path": str(f), "offset": 501})
-        self.assertTrue(last.startswith(f"[{f}: lines 501-600 of 600; end of file]\nline 501\n"))
+        first = dispatch(Turn(s), "read_file", {"path": str(f)}).splitlines()
+        self.assertEqual(first[0], f"[{f}: 600 lines in total; showing 1-250; continue with offset=251]")
+        self.assertEqual((first[1], first[-1]), ("    1\tline 1", "  250\tline 250"))
+        last = dispatch(Turn(s), "read_file", {"path": str(f), "offset": 501}).splitlines()
+        self.assertEqual((last[0], last[1]), (f"[{f}: 600 lines in total; showing 501-600]", "  501\tline 501"))
         self.assertEqual(dispatch(Turn(s), "read_file", {"path": str(f), "offset": 10, "limit": 2}),
-                         f"[{f}: lines 10-11 of 600; continue with offset=12]\nline 10\nline 11\n")
+                         f"[{f}: 600 lines in total; showing 10-11; continue with offset=12]\n"
+                         "   10\tline 10\n   11\tline 11")
+        self.assertIn("past the end", dispatch(Turn(s), "read_file", {"path": str(f), "offset": 900}))
+        short = self.home / "cfgdir/short.txt"
+        short.write_text("a\nb\n")                                # a short file still says how long it is
+        self.assertEqual(dispatch(Turn(s), "read_file", {"path": str(short)}),
+                         f"[{short}: 2 lines in total; showing 1-2]\n    1\ta\n    2\tb")
+
+    def test_edit_accepts_snippets_copied_with_line_numbers(self):
+        s = self.session()
+        f = self.home / "cfgdir/a"
+        f.write_text("one\ntwo\nthree\n")
+        out = dispatch(Turn(s), "edit_file", {"path": str(f), "old": "    2\ttwo\n    3\tthree",
+                                              "new": "    2\t2\n    3\t3"})
+        self.assertIn("written", out)
+        self.assertEqual(f.read_text(), "one\n2\n3\n")
 
     def test_search(self):
         s = self.session(files={"deny": [f"{self.home}/cfgdir/secret/*"]})
@@ -277,7 +292,10 @@ class FileTools(Base):
         (self.home / "docs/n.txt").write_text("super in a download\n")
         self.assertEqual(dispatch(Turn(s), "search", {"text": "SUPER"}),
                          f"{self.home}/cfgdir/a.lua:2:bind(SUPER + G, toggle)")
-        self.assertEqual(dispatch(Turn(s), "search", {"text": "nothing-like-this"}), "no match")
+        turn = Turn(s)
+        self.assertIn("covers every root", dispatch(turn, "search", {"text": "nothing-like-this"}))
+        again = dispatch(turn, "search", {"text": "Nothing-Like-This", "path": str(self.home / "cfgdir")})
+        self.assertIn("stop searching", again)
         out = dispatch(Turn(s), "search", {"text": "super", "path": str(self.home / "docs")})
         self.assertEqual(out, f"{self.home}/docs/n.txt:1:super in a download")
         self.assertEqual(s.outside, ["search"])                    # hits from a download are outside content

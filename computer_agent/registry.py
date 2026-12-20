@@ -95,6 +95,7 @@ class Turn:
     agent: object = None                    # the Agent running this request (helper agents share its cancel)
     end_reply: str | None = None            # set by a tool: this is the final reply, no further model call
     blocked: dict[str, str] = field(default_factory=dict)   # tool name -> why it is off for this request
+    searched: set[str] = field(default_factory=set)         # search texts that found nothing in this request
 
     @property
     def cfg(self) -> dict:

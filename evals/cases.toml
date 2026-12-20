@@ -150,3 +150,7 @@ tool = "search"
 ask  = "show me lines 300 to 400 of ~/.config/quickshell/shell.qml"
 tool = "read_file"
 args = { offset = ["300"] }
+
+[[case]]
+ask  = "how many lines does ~/.config/quickshell/shell.qml have?"
+tool = "read_file"

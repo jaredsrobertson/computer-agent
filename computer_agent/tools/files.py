@@ -5,6 +5,7 @@ version first."""
 from __future__ import annotations
 
 import difflib
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -27,24 +28,26 @@ def _mine(turn: Turn, p: Path, text: str) -> str:
     return text if turn.guard.outside(p) else Own(text)
 
 
-@tool("read_file", f"Read a text file under the allowed roots, {PAGE} lines at a time. For a longer file the "
-      "result says how many lines there are; pass `offset` (first line to read) for the next part.",
+@tool("read_file", f"Read a text file under the allowed roots, {PAGE} lines at a time. Every line comes with its "
+      "number (the numbers are not part of the file: never put them in edit_file). The first line of the result "
+      "gives the file's total line count; for more, pass `offset` (first line to read).",
       {"path": STRING, "offset": {"type": "integer", "description": "first line, default 1"},
        "limit": {"type": "integer", "description": f"lines, default and maximum {PAGE}"}}, ("path",),
-      hint=lambda cfg: "Files: search to find where something is, read_file before editing (long files come "
-                       f"in parts). Roots: {_roots(cfg)}.")
+      hint=lambda cfg: "Files: never guess a file name: search or list_dir first. read_file before editing (long "
+                       f"files come in parts). Roots: {_roots(cfg)}.")
 def read_file(turn: Turn, path: str, offset: int = 1, limit: int = PAGE) -> str:
     p = turn.guard.path(path, read=True)
     if p.stat().st_size > MAX_READ:
         raise Refused(f"file over {MAX_READ // 1_000_000} MB")
-    lines = p.read_text(errors="replace").splitlines(keepends=True)
+    lines = p.read_text(errors="replace").splitlines()
     first = max(1, int(offset))
     last = min(len(lines), first - 1 + max(1, min(int(limit), PAGE)))
-    body = "".join(lines[first - 1:last])
-    if first > 1 or last < len(lines):
-        more = f"; continue with offset={last + 1}" if last < len(lines) else "; end of file"
-        body = f"[{p}: lines {first}-{last} of {len(lines)}{more}]\n{body}"
-    return _mine(turn, p, body)
+    if first > len(lines):
+        return _mine(turn, p, f"[{p}: {len(lines)} lines in total; offset {first} is past the end]")
+    more = f"; continue with offset={last + 1}" if last < len(lines) else ""
+    head = f"[{p}: {len(lines)} lines in total; showing {first}-{last}{more}]"
+    body = "\n".join(f"{n:>5}\t{line}" for n, line in enumerate(lines[first - 1:last], first))
+    return _mine(turn, p, f"{head}\n{body}")
 
 
 @tool("list_dir", "List a directory under the allowed roots.", {"path": STRING}, ("path",))
@@ -54,7 +57,8 @@ def list_dir(turn: Turn, path: str) -> str:
 
 
 @tool("search", "Find text in files: every line that contains `text` (plain text, case ignored unless it has "
-      "capitals), as path:line:content. `path`: a file or directory under the allowed roots; default: all of them.",
+      "capitals), as path:line:content. Leave `path` out to search every root at once; give it only to narrow "
+      "down to one file or directory.",
       {"text": STRING, "path": STRING}, ("text",))
 def search(turn: Turn, text: str, path: str = "") -> str:
     g = turn.guard
@@ -69,11 +73,25 @@ def search(turn: Turn, text: str, path: str = "") -> str:
     r = subprocess.run(argv, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
     hits = [ln for ln in r.stdout.splitlines() if not _matches(Path(ln.split(":", 1)[0]), g.deny)]
     if not hits:
-        return "no match"
+        scope = str(where[0]) if path.strip() else "all the roots"
+        if text.lower() in turn.searched:
+            return Own(f"no match for {text!r} again. It is not in these files: stop searching for it. Tell the "
+                       "user, or try other words for the same thing.")
+        turn.searched.add(text.lower())
+        return Own(f"no match for {text!r} in {scope}. A search without `path` already covers every root, so "
+                   "do not repeat it per directory. Try other words: config files often spell things "
+                   "differently from how people say them.")
     out = "\n".join(hits[:MAX_HITS])
     if len(hits) > MAX_HITS:
         out += f"\n[{len(hits) - MAX_HITS} more lines not shown: narrow the text or the path]"
     return out if any(g.outside(w) for w in where) else Own(out)
+
+
+_NUMBERED = re.compile(r"^ *\d+\t", re.M)
+
+
+def _unnumber(snippet: str) -> str:
+    return _NUMBERED.sub("", snippet)
 
 
 def _write(turn: Turn, p: Path, new: str, verb: str) -> str:
@@ -109,7 +127,10 @@ def edit_file(turn: Turn, path: str, old: str = "", new: str = "", edits: list |
     if not all(o for o, _ in changes):
         return "ERROR: edit_file needs old and new, or edits"
     text = p.read_text()
-    for o, n in changes:
+    for i, (o, n) in enumerate(changes):
+        if text.count(o) == 0 and _NUMBERED.match(o):       # copied from read_file with its line numbers
+            o, n = _unnumber(o), _unnumber(n)
+            changes[i] = (o, n)
         count = text.count(o)
         if count != 1:
             return (f"ERROR: this text was found {count} times, it must be there exactly once: {o[:80]!r}. "

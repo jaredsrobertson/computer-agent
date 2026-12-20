@@ -47,8 +47,8 @@ def show_tool(name: str, args: dict, result: str | None = None) -> None:
     if result is not None:      # refusals and errors: show the reason, not only the call
         print(f"\033[31m  ↳ {result.splitlines()[0][:300]}\033[0m", file=sys.stderr)
         return
-    brief = args.get("command") or args.get("path") or " ".join(
-        f"{k}={str(v)[:60]}" for k, v in args.items() if k not in ("content", "old", "new", "code"))
+    brief = args.get("command") or " ".join(
+        f"{k}={str(v)[:60]}" for k, v in args.items() if k not in ("content", "old", "new", "edits", "code"))
     print(f"\033[2m· {name} {brief}\033[0m", file=sys.stderr)
 
 

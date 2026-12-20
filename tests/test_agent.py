@@ -175,7 +175,8 @@ class Loop(Base):
         self.assertEqual(seen, [("read_file", None)])
         self.assertEqual("".join(said), "It is red.")
         second = self.server.requests[1]["messages"]
-        self.assertEqual(second[-1], {"role": "tool", "tool_call_id": "c0", "content": "color = red"})
+        self.assertEqual(second[-1], {"role": "tool", "tool_call_id": "c0",
+                                      "content": f"[{f}: 1 lines in total; showing 1-1]\n    1\tcolor = red"})
         self.assertEqual(second[-2]["tool_calls"][0]["function"]["name"], "read_file")
         names = [t["function"]["name"] for t in self.server.requests[0]["tools"]]
         self.assertIn("run_command", names)
