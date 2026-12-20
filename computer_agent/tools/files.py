@@ -96,6 +96,9 @@ def _unnumber(snippet: str) -> str:
 
 
 def _write(turn: Turn, p: Path, new: str, verb: str) -> str:
+    if turn.session.voice:
+        raise Refused("files are not changed by voice: the change cannot be shown. The user can ask again in "
+                      "a terminal (`agent`)")
     old = p.read_text() if p.exists() else ""
     if old == new:
         return Own("no change")

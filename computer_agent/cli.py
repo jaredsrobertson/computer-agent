@@ -9,6 +9,10 @@
     agent --eval [FILE]         replay check: right tool for each request? (evals/cases.toml)
     agent --mcp                 MCP servers and their tools (refreshes the cached tool lists)
     agent --index               build the search_notes index
+    agent --voice               voice loop (wake word / push-to-talk); agent --ptt triggers it
+    agent --voice-debug         mic level, wake-word score, speech probability
+    agent --devices             audio inputs
+    agent --fetch-voice         download the voice models named in [voice]
 
 REPL: /model NAME, /models, /chat, /tools, /clear, /help.
 """
@@ -159,6 +163,26 @@ def build_index(cfg: dict, llm: LLM) -> int:
     return 0
 
 
+def run_voice(cfg: dict, session: Session, approve: dict, log: ActionLog, device) -> int:
+    from .voice import loop
+    try:
+        voice = loop.build(cfg, device)
+    except (ImportError, RuntimeError) as e:
+        print(f"agent: voice: {e}", file=sys.stderr)
+        return 1
+    session.voice = True
+    approve["fn"] = voice.confirm
+    loop.start(voice)
+    log.write(tool="session", args={"mode": "voice", "model": session.llm.model})
+    try:
+        return loop.run(cfg, voice, Agent(session.llm, session), log, on_tool=show_tool)
+    except KeyboardInterrupt:
+        print()
+        return 0
+    finally:
+        desktop_env.state(cfg, "idle")
+
+
 def repl(cfg: dict, llm: LLM, make_agent, chat: bool) -> int:
     agent = make_agent(chat)
     while True:
@@ -206,11 +230,34 @@ def main() -> int:
     ap.add_argument("--check", action="store_true", help="health check")
     ap.add_argument("--mcp", action="store_true", help="list MCP servers and tools, refresh their cache")
     ap.add_argument("--index", action="store_true", help="build the search_notes index")
+    ap.add_argument("--voice", action="store_true", help="voice loop")
+    ap.add_argument("--ptt", action="store_true", help="push-to-talk: trigger the running voice loop")
+    ap.add_argument("--voice-debug", action="store_true", help="mic level and wake-word score")
+    ap.add_argument("--devices", action="store_true", help="list audio inputs")
+    ap.add_argument("--fetch-voice", action="store_true", help="download the voice models")
+    ap.add_argument("--device", help="audio input for --voice / --voice-debug (number or name)")
     ap.add_argument("--eval", nargs="?", const=str(config.CODE_DIR / "evals/cases.toml"), metavar="FILE",
                     help="replay check against the real model; nothing is executed")
     a = ap.parse_args()
 
+    if a.ptt:                                   # the keybind: no config, no model, just a signal
+        from .voice import loop
+        return loop.push_to_talk()
     cfg = config.load()
+    if a.devices:
+        from .voice.audio import inputs
+        print(inputs())
+        return 0
+    if a.fetch_voice:
+        from .voice import models
+        return models.fetch(cfg["voice"])
+    if a.voice_debug:
+        from .voice import loop
+        try:
+            return loop.debug(cfg, a.device)
+        except KeyboardInterrupt:
+            print()
+            return 0
     if a.model:
         cfg["llm"]["model"] = a.model
     llm = LLM(cfg)
@@ -228,7 +275,8 @@ def main() -> int:
             return 2
 
         log = ActionLog(cfg)
-        session = Session(cfg, Guard(cfg, tty_confirm), log, llm)
+        approve = {"fn": tty_confirm}            # voice mode swaps in spoken approval
+        session = Session(cfg, Guard(cfg, lambda s, keyboard=False: approve["fn"](s, keyboard=keyboard)), log, llm)
         hub = mcp.Hub(cfg)
         if hub.specs:
             session.providers.append(hub)
@@ -237,6 +285,8 @@ def main() -> int:
                 print(f"\033[2m[mcp] {name}: {err}\033[0m", file=sys.stderr)
         if a.eval:
             return evals.run(Path(a.eval), llm, session)
+        if a.voice:
+            return run_voice(cfg, session, approve, log, a.device)
         log.write(tool="session", args={"mode": "chat" if a.chat else "text", "model": llm.model})
 
         def make_agent(chat: bool) -> Agent:

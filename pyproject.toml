@@ -7,6 +7,9 @@ dependencies = []
 
 [project.optional-dependencies]
 web = ["ddgs"]
+# openWakeWord itself goes in separately with --no-deps (README: Voice): its
+# declared Linux dependency, tflite-runtime, has no builds for Python 3.12.
+voice = ["onnxruntime", "numpy", "scipy", "tqdm", "requests", "faster-whisper", "kokoro-onnx", "sounddevice"]
 
 [project.scripts]
 agent = "computer_agent.cli:main"

@@ -81,6 +81,7 @@ ipc      = ""           # command prefix for a shell IPC call, e.g. "quickshell 
 overview = ""           # full command that toggles the workspace overview
 themes   = ""           # directory of theme files (*.json; the file name is the theme id)
 close_panels = []       # IPC functions that close every panel
+gaming_flag  = ""       # a file that exists while gaming mode is on: voice pauses
 
 # Logical name -> IPC function: state, theme, theme_next, music_play,
 # music_status, music_volume, music_toggle, music_next, music_previous,
@@ -159,6 +160,36 @@ auto_index_files = 20
 #   confirm  = true          # ask before every call
 #   timeout  = 60
 [mcp.servers]
+
+[voice]
+# `agent --voice`. Needs the voice packages and models (README: Voice).
+data        = "~/.local/share/computer-agent/voice"   # wakewords/, kokoro/, whisper/
+# A built-in openWakeWord name (hey_jarvis, alexa, hey_mycroft, hey_rhasspy) or
+# the path of a custom .onnx model.
+wake_word   = "hey_jarvis"
+wake_phrase = ""                # how it is shown; empty: from the model name
+threshold   = 0.5
+# faster-whisper. On the CPU it leaves the graphics card to the model (and
+# asleep on a hybrid laptop); small.en takes about a second per request there.
+stt_model   = "small.en"
+stt_device  = "cpu"             # cpu | cuda
+beam_size   = 5
+# Words Whisper should expect, comma separated (app and theme names are added).
+hotwords    = ""
+kokoro_model = "kokoro-v1.0.int8.onnx"
+kokoro_voice = "af_heart"       # a = US, b = UK; f / m
+tts_speed    = 1.0
+silence_ms   = 900              # a request ends after this long without speech
+vad_on       = 0.5              # speech probability that starts a recording (agent --voice-debug)
+vad_off      = 0.3
+max_record_s = 20
+# After a reply, listen this long without the wake word. When it passes
+# silently the conversation ends: history and outside-content mark are cleared.
+follow_up_s  = 5
+barge_in     = true             # the wake word while it talks or thinks stops it
+input_device = ""               # number or name (agent --devices); empty: system default
+input_gain   = 1.0
+output_device = ""
 
 [log]
 dir = "~/.local/state/computer-agent"    # actions.jsonl (every tool call) + backups/

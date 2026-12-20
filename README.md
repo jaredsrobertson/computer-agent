@@ -7,8 +7,8 @@ not by the model.
 Status: files (paged read, search, edit), commands (local, remote, shell),
 desktop control, music, reminders, web search, documents and screen (vision
 model, OCR fallback), python sandbox, saved notes, coding jobs (Claude Code),
-MCP servers, search of the user's notes by meaning. Voice and the installer
-follow.
+MCP servers, search of the user's notes by meaning, voice. The installer
+follows.
 
 ## Run
 
@@ -50,6 +50,20 @@ Three TOML layers, later wins (tables merge, lists are replaced):
   able to send data out unless its config says `outbound = false`, and asks
   before every call unless `confirm = false`.
 - Every tool call is logged to `~/.local/state/computer-agent/actions.jsonl`.
+
+## Voice
+
+    uv pip install -e '.[voice]'
+    uv pip install --no-deps openwakeword    # its declared Linux dependency (tflite) has no 3.12 builds
+    agent --fetch-voice                      # models named in [voice]; a custom wake word is your own file
+    agent --voice-debug                      # mic level, wake-word score
+    agent --voice
+
+Wake word or `agent --ptt` (a keybind) starts a request; the reply is spoken.
+Approvals are a random two-digit code the agent says and you say back. File
+changes, `shell` and coding jobs need the keyboard and are refused by voice.
+When the short follow-up window after a reply passes in silence, the
+conversation ends: its history and outside-content mark are cleared.
 
 ## Tests
 

@@ -82,9 +82,9 @@ def load(config_dir: Path = CONFIG_DIR) -> dict:
 
 
 def xpath(p: str | Path, base: Path | None = None) -> Path:
-    """Expand ~ and resolve symlinks, so a link cannot lead out of the roots.
-    Relative paths are taken from `base` (default: the home directory)."""
-    path = Path(os.path.expanduser(str(p)))
+    """Expand ~ and $VARS and resolve symlinks, so a link cannot lead out of
+    the roots. Relative paths are taken from `base` (default: the home directory)."""
+    path = Path(os.path.expandvars(os.path.expanduser(str(p))))
     if not path.is_absolute():
         path = (base or HOME) / path
     return path.resolve()

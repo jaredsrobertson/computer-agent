@@ -51,9 +51,9 @@ class ConfigLayers(Base):
         d = self.home / "conf"
         d.mkdir()
         (d / "config.toml").write_text('[files]\ndeny_wite = []\n[apps]\nanything = "x"\n[desktop.calls]\nq = "r"\n')
-        (d / "local.toml").write_text('[llm]\nmodel = "m"\n[voice]\nwake = 1\n')
+        (d / "local.toml").write_text('[llm]\nmodel = "m"\n[voice]\nwake = 1\n[nope]\nx = 1\n')
         self.assertEqual(config.unknown_keys(d), {str(d / "config.toml"): ["files.deny_wite"],
-                                                  str(d / "local.toml"): ["voice"]})
+                                                  str(d / "local.toml"): ["voice.wake", "nope"]})
 
     def test_defaults_alone_load(self):
         cfg = config.load(self.home / "missing")
