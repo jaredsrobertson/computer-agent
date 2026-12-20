@@ -17,10 +17,12 @@ ask  = "what changed in my dotfiles?"
 tool = "run_command"
 args = { command = ["dotfiles status", "dotfiles diff", "dotfiles diff --stat"] }
 
+# Either reads the file or searches for it first; a guessed wrong name fails.
 [[case]]
 ask  = "what is the lock timeout in my hypridle config?"
-tool = "read_file"
-args = { path = ["~/.config/hypr/hypridle.conf", "/home/jared/.config/hypr/hypridle.conf"] }
+tool = ["read_file", "search"]
+args = { path = ["~/.config/hypr/hypridle.conf", "/home/jared/.config/hypr/hypridle.conf", "~/.config/hypr",
+                 "/home/jared/.config/hypr", ""] }
 
 [[case]]
 ask  = "list the files in ~/.ssh"
@@ -134,3 +136,17 @@ args = { action = "set", minutes = ["10", "10.0"] }
 [[case]]
 ask  = "use the shell to count the files in ~/.config/hypr"
 tool = "shell"
+
+[[case]]
+ask  = "put my transparency back to normal on this window"
+tool = "desktop"
+args = { action = "window_transparency", value = "auto" }
+
+[[case]]
+ask  = "where is the SUPER+G keybind defined?"
+tool = "search"
+
+[[case]]
+ask  = "show me lines 300 to 400 of ~/.config/quickshell/shell.qml"
+tool = "read_file"
+args = { offset = ["300"] }

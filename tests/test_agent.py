@@ -7,7 +7,7 @@ from pathlib import Path
 from support import FakeServer, call, make_cfg, make_session, text
 
 from computer_agent import tools  # noqa: F401
-from computer_agent.agent import NO_ANSWER, TOO_MANY, Agent, multi_step
+from computer_agent.agent import NO_ANSWER, TOO_MANY, Agent, fit
 from computer_agent.llm import LLM, LLMError
 
 
@@ -105,6 +105,40 @@ class Client(Base):
             self.llm.models()
 
 
+class Context(unittest.TestCase):
+    def messages(self):
+        big = "x" * 6000
+        m = [{"role": "system", "content": "s"}]
+        for i in range(4):
+            m += [{"role": "user", "content": f"ask {i}"},
+                  {"role": "assistant", "content": "", "tool_calls": [{"id": f"c{i}"}]},
+                  {"role": "tool", "tool_call_id": f"c{i}", "content": big},
+                  {"role": "assistant", "content": f"answer {i}"}]
+        return m + [{"role": "user", "content": "now"}]
+
+    def test_nothing_changes_when_it_fits(self):
+        m = self.messages()
+        self.assertEqual(fit(m, [], 16384), 0)
+        self.assertEqual(len(m), 18)
+
+    def test_old_tool_results_are_cut_first(self):
+        m = self.messages()
+        self.assertGreater(fit(m, [], 6000), 0)                    # 4,500 tokens usable = 13,500 chars
+        self.assertEqual(len(m), 18)                               # no message dropped
+        self.assertIn("cut to save context", m[3]["content"])
+        self.assertEqual((m[0]["content"], m[-1]["content"]), ("s", "now"))
+
+    def test_then_old_exchanges_go_and_the_request_stays(self):
+        m = self.messages()
+        fit(m, [], 400)
+        self.assertEqual([x["role"] for x in m[:2]], ["system", "user"])
+        self.assertEqual(m[-1]["content"], "now")
+        self.assertLess(len(m), 18)
+        tiny = [{"role": "system", "content": "s"}, {"role": "user", "content": "y" * 9000}]
+        fit(tiny, [], 400)                                         # cannot fit: left alone, no loop
+        self.assertEqual(len(tiny), 2)
+
+
 class Evals(unittest.TestCase):
     def test_judge(self):
         from computer_agent.evals import judge
@@ -114,6 +148,7 @@ class Evals(unittest.TestCase):
         self.assertEqual(judge(case, "music", {}), "called music")
         self.assertEqual(judge(case, None, None), "no tool call")
         self.assertEqual(judge({"tool": ["a", "b"]}, "b", {"x": 1}), "")
+        self.assertEqual(judge({"tool": "s", "args": {"path": ["~/x", ""]}}, "s", {"text": "t"}), "")
 
     def test_shipped_cases_parse(self):
         import tomllib
@@ -146,7 +181,7 @@ class Loop(Base):
         self.assertIn("run_command", names)
         self.assertNotIn("t_off", names)
         system = second[0]["content"]
-        self.assertIn("read a file before editing", system)
+        self.assertIn("read_file before editing", system)
         self.assertIn("Allowed: uptime; free -h; df -h", system)           # the whitelist is in the prompt
 
     def test_refusal_reaches_model_and_front_end(self):
@@ -162,16 +197,32 @@ class Loop(Base):
         Agent(self.llm, self.session).ask("x")
         self.assertEqual(self.server.requests[1]["messages"][-1]["content"], "bad arguments: not valid JSON")
 
-    def test_multi_step_request_gets_plan_and_self_check(self):
-        self.assertTrue(multi_step("switch to nord and open the battery panel"))
-        self.assertFalse(multi_step("open the battery panel"))
-        d = self.home / "cfgdir"
-        self.start([call("list_dir", {"path": str(d)}), text("first answer"), text("checked answer")])
+    def test_two_tool_calls_get_one_self_check_and_one_answer(self):
+        d = str(self.home / "cfgdir")
+        self.start([call("list_dir", {"path": d}), call("list_dir", {"path": d}),
+                    text("first answer"), text("checked answer")])
         said = []
-        reply = Agent(self.llm, self.session).ask("list the config dir, then tell me a joke", on_text=said.append)
-        self.assertEqual((reply, "".join(said)), ("checked answer", "checked answer"))
-        self.assertIn("several parts", self.server.requests[0]["messages"][-1]["content"])
-        self.assertIn("Self-check", self.server.requests[2]["messages"][-1]["content"])
+        reply = Agent(self.llm, self.session).ask("list it twice", on_text=said.append)
+        self.assertEqual((reply, "".join(said)), ("checked answer", "checked answer"))     # nothing said twice
+        self.assertIn("Self-check", self.server.requests[3]["messages"][-1]["content"])
+
+    def test_one_tool_call_streams_without_self_check(self):
+        d = str(self.home / "cfgdir")
+        self.start([call("list_dir", {"path": d}), text("only answer")])
+        said = []
+        agent = Agent(self.llm, self.session)
+        agent.ask("what is the difference between nord and gruvbox, and why", on_text=said.append)
+        self.assertEqual(("".join(said), len(self.server.requests)), ("only answer", 2))
+
+    def test_request_carries_the_time_and_the_prompt_stays_the_same(self):
+        self.start([text("a"), text("b")])
+        agent = Agent(self.llm, self.session)
+        agent.ask("one")
+        agent.ask("two")
+        first, second = (r["messages"] for r in self.server.requests)
+        self.assertRegex(first[-1]["content"], r"^\[\d\d:\d\d\] one$")
+        self.assertEqual(first[0], second[0])                       # identical system prompt: reusable
+        self.assertRegex(first[0]["content"], r"Today is \w+ \d{4}-\d\d-\d\d\.$")
 
     def test_empty_reply_after_a_tool_is_nudged_once(self):
         d = self.home / "cfgdir"

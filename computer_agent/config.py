@@ -11,7 +11,7 @@ CONFIG_DIR = Path(os.environ.get("COMPUTER_AGENT_CONFIG_DIR") or HOME / ".config
 CODE_DIR = Path(__file__).resolve().parent.parent
 DEFAULTS = Path(__file__).with_name("defaults.toml")
 
-OUT_LIMIT = 12_000  # chars of tool output handed back to the model
+OUT_LIMIT = 8_000   # chars of one tool result handed back to the model
 
 
 # Safety lists: every layer adds, none removes.

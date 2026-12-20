@@ -11,7 +11,8 @@ after changing the prompt, a tool description or the model.
                         "systemctl --user status quickshell"] }
 
 An expected argument is one value or a list of accepted values; arguments
-not listed are not compared. Text compares without case and outer spaces.
+not listed are not compared; "" in the list accepts an absent argument. Text
+compares without case and outer spaces.
 """
 
 from __future__ import annotations
@@ -37,7 +38,7 @@ def judge(case: dict, name: str | None, args: dict | None) -> str:
         return f"called {name}"
     for key, want in case.get("args", {}).items():
         accepted = want if isinstance(want, list) else [want]
-        got = (args or {}).get(key)
+        got = (args or {}).get(key, "")             # an absent argument compares as ""
         if _norm(got) not in map(_norm, accepted):
             return f"{key}={got!r}"
     return ""

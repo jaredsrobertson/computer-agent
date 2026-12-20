@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from .. import desktop_env as de
 from ..config import xpath
 from ..guard import Refused
-from ..registry import STRING, Turn, tool
+from ..registry import STRING, Own, Turn, tool
 
 
 def _has(*path: str):
@@ -29,7 +29,8 @@ def _norm(s: str) -> str:
 
 # --- browser, apps ---------------------------------------------------------------
 @tool("open_url", "Open a web page (http/https) in the browser on this machine's screen. For a site name "
-      "without a URL, use its homepage, e.g. https://github.com.", {"url": STRING}, ("url",), outbound=True,
+      "without a URL, use its homepage, e.g. https://github.com.", {"url": STRING}, ("url",),
+      outbound=True, trusted=True,
       when=lambda cfg: bool(cfg.get("web", {}).get("browser")),
       hint="open_url for web pages.")
 def open_url(turn: Turn, url: str) -> str:
@@ -42,7 +43,7 @@ def open_url(turn: Turn, url: str) -> str:
 
 
 @tool("launch_app", "Start a desktop app on this machine's screen. Only the names in the system prompt.",
-      {"name": STRING}, ("name",), when=lambda cfg: bool(cfg.get("apps")),
+      {"name": STRING}, ("name",), trusted=True, when=lambda cfg: bool(cfg.get("apps")),
       hint=lambda cfg: f"launch_app for apps: {', '.join(cfg['apps'])}.")
 def launch_app(turn: Turn, name: str) -> str:
     apps = {k.lower(): v for k, v in turn.cfg["apps"].items()}
@@ -61,7 +62,7 @@ def _panels(cfg: dict) -> list[str]:
 
 
 @tool("ui", "Open a panel of the desktop shell on this screen, or `close` all panels. Panels are listed in the "
-      "system prompt.", {"panel": STRING}, ("panel",), when=_has("panels"),
+      "system prompt.", {"panel": STRING}, ("panel",), trusted=True, when=_has("panels"),
       hint=lambda cfg: f"ui for desktop panels: {', '.join(_panels(cfg))}.")
 def ui(turn: Turn, panel: str) -> str:
     d = turn.cfg["desktop"]
@@ -85,7 +86,7 @@ def theme_ids(cfg: dict) -> list[str]:
 
 
 @tool("theme", "Switch the desktop color theme. `name`: a theme from the system prompt, or `next`.",
-      {"name": STRING}, ("name",), when=_has("calls", "theme"),
+      {"name": STRING}, ("name",), trusted=True, when=_has("calls", "theme"),
       hint=lambda cfg: f"theme for color themes: {', '.join(theme_ids(cfg)) or 'none found'}.")
 def theme(turn: Turn, name: str) -> str:
     n = _norm(name)
@@ -219,9 +220,11 @@ ACTIONS = {"workspace": _workspace, "move_window": _move_window, "windows": _win
       "displays off.",
       {"action": {"type": "string", "enum": list(ACTIONS)},
        "value": {"type": "string", "description": "number or mode, see action"}}, ("action",),
-      hint="desktop for workspaces, windows, volume, brightness, power mode, window transparency, lock.")
+      hint="desktop for workspaces, windows, volume, brightness, power mode, lock, and window transparency "
+           '("reset this window" or "back to normal" is window_transparency with value auto).')
 def desktop(turn: Turn, action: str, value: str = "") -> str:
     fn = ACTIONS.get(action)
     if not fn:
         return f"ERROR: unknown action {action}"
-    return fn(turn, str(value if value is not None else "").strip().lower())
+    out = fn(turn, str(value if value is not None else "").strip().lower())
+    return out if action == "windows" else Own(out)       # window titles come from other programs

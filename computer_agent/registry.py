@@ -2,12 +2,14 @@
 a conversation, the state of one request, and the dispatcher that every tool
 call goes through.
 
-Outside content. Text the user did not write (a web page, a download, another
-program's output) can carry instructions aimed at the model. Once such
-content has been read, the conversation is marked; from then on every tool
-that can send data off this machine needs an approval that shows exactly what
-would be sent. The mark stays until the conversation is cleared, because the
-text stays in the model's context that long.
+Outside content. Text the user did not write (a web page, a download, a
+window title, another program's output) can carry instructions aimed at the
+model. Every tool result therefore counts as outside content and marks the
+conversation, unless the tool is declared `trusted` or returns its text as
+`Own` (the user's own files, this program's own messages). Once marked, every
+tool that can send data off this machine needs an approval that shows exactly
+what would be sent. The mark stays until the conversation is cleared, because
+the text stays in the model's context that long.
 """
 
 from __future__ import annotations
@@ -24,6 +26,11 @@ from .log import ActionLog
 STRING = {"type": "string"}
 
 
+class Own(str):
+    """A tool result that is not outside content: written by the user or by
+    this program, not by a web page, another program or another person."""
+
+
 @dataclass(frozen=True)
 class Tool:
     name: str
@@ -32,7 +39,7 @@ class Tool:
     params: dict = field(default_factory=dict)
     required: tuple[str, ...] = ()
     outbound: bool = False                  # can send data off this machine
-    taints: bool = False                    # its result is outside content
+    trusted: bool = False                   # its results are never outside content
     when: Callable[[dict], bool] | None = None      # offered only if when(cfg)
     hint: str | Callable[[dict], str] = ""          # a line for the system prompt
 
@@ -140,7 +147,7 @@ def dispatch(turn: Turn, name: str, args: dict | None) -> str:
         try:
             _approve_outbound(turn, t, args)
             out, status = t.fn(turn, **args), "ok"
-            if t.taints:
+            if not (t.trusted or isinstance(out, Own)):
                 session.taint(name)
         except Refused as e:
             out, status = f"REFUSED: {e}", "refused"

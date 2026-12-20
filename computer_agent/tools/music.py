@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 
 from .. import desktop_env as de
-from ..registry import Turn, tool
+from ..registry import Own, Turn, tool
 
 SIMPLE = ("toggle", "next", "previous", "open", "close")
 
@@ -39,8 +39,8 @@ def music(turn: Turn, action: str, query: str = "", level: int | None = None) ->
             return "ERROR: volume needs level 0-100"
         level = max(0, min(100, int(level)))
         de.ipc(cfg, "music_volume", level)
-        return f"volume {level}"
+        return Own(f"volume {level}")
     if action not in SIMPLE:
         return f"ERROR: unknown action {action}"
     de.ipc(cfg, f"music_{action}")
-    return f"{action}: ok"
+    return Own(f"{action}: ok")

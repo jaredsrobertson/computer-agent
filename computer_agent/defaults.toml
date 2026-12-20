@@ -14,13 +14,15 @@
 url   = "http://127.0.0.1:9292"
 # A model name from the server (`agent --models`). Set it in local.toml.
 model = ""
+vision_model = ""       # for images and screenshots; empty: the same model
+context   = 16384       # the model's context size in tokens (-c in its llama-server command)
 max_steps = 10          # tool-call rounds per request before giving up
 think     = false       # false: ask the model to answer without a thinking phase
 timeout   = 600         # seconds; the first request also loads the model
 
 [agent]
-# Requests with 2+ parts ("switch to nord and open the battery panel"): a
-# planning hint up front and one self-check round before the answer.
+# A request that made two or more tool calls gets one self-check round
+# before its answer ("did every part get done?").
 self_check = true
 # Free text put at the top of the system prompt: what this machine is and
 # where things live.

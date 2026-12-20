@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-import re
+import datetime as dt
+import json
 import sys
 import threading
 from collections.abc import Callable
@@ -12,26 +13,47 @@ from .llm import LLM
 from .registry import Session, Turn, dispatch
 
 KEEP_MESSAGES = 60
+CHARS_PER_TOKEN = 3         # low on purpose: code and paths tokenize worse than prose
+REPLY_SHARE = 0.25          # part of the context kept free for the reply
+CUT_NOTE = "\n…[cut to save context; run the tool again if this is needed]"
 
-PLAN = "\n\n(This request has several parts. Plan them, then do every part with tools before you answer.)"
 SELF_CHECK = ("(Self-check: compare each part of my request with the tool results above. If a part is not done "
               "or failed without being reported, do it now with tools. Then give the final answer in one or two "
               "sentences.)")
 CONTINUE = "(Continue: finish the remaining steps of my request with tools, then answer in one or two sentences.)"
 NO_ANSWER = "Sorry, the model gave no answer. Please ask again."
 TOO_MANY = "Stopped: too many tool steps for one request."
-
-_STEP_SPLIT = re.compile(r"\b(?:and then|then|after that|afterwards|also|plus)\b|[,;]|\band\b", re.I)
-
-
-def multi_step(text: str) -> bool:
-    """Two or more actions in one request ("switch to nord and open the
-    battery panel"). A cheap guess; a wrong yes costs one self-check round."""
-    return len([p for p in _STEP_SPLIT.split(text) if len(p.split()) >= 2]) >= 2
+FAILED = ("REFUSED", "ERROR", "bad arguments", "unknown tool")
 
 
 def note(text: str) -> None:
     print(f"\033[2m[agent] {text}\033[0m", file=sys.stderr)
+
+
+def _size(messages: list, schemas: list) -> int:
+    return len(json.dumps(messages, ensure_ascii=False)) + len(json.dumps(schemas))
+
+
+def fit(messages: list, schemas: list, context_tokens: int) -> int:
+    """Shrink `messages` in place until they fit the model's context: first
+    old tool results (cut to their first lines), then whole old exchanges.
+    The system prompt and the current request are never touched. Returns how
+    many messages were cut or dropped."""
+    limit = int(context_tokens * (1 - REPLY_SHARE)) * CHARS_PER_TOKEN
+    current = max(i for i, m in enumerate(messages) if m["role"] == "user")
+    changed = 0
+    for i, m in enumerate(messages):            # oldest results first, the newest two stay whole
+        if _size(messages, schemas) <= limit:
+            return changed
+        if m["role"] == "tool" and i < len(messages) - 2 and len(m["content"]) > 400:
+            m["content"] = m["content"][:300] + CUT_NOTE
+            changed += 1
+    while _size(messages, schemas) > limit and current > 1:
+        end = next(i for i in range(2, current + 1) if messages[i]["role"] == "user")
+        del messages[1:end]                     # one old exchange: user message up to the next one
+        current -= end - 1
+        changed += end - 1
+    return changed
 
 
 class Agent:
@@ -74,45 +96,51 @@ class Agent:
         If it is interrupted or fails, the conversation is as it was before:
         a half-finished exchange would confuse every later request."""
         self._trim()
-        mark = len(self.messages)
+        before = list(self.messages)
         try:
             return self._ask(text, on_tool, on_text)
         except BaseException:
-            del self.messages[mark:]
+            self.messages = before
             raise
 
-    def _ask(self, text: str, on_tool: Callable | None = None, on_text: Callable[[str], None] | None = None) -> str:
-        """The request itself; ask() guards the history around it."""
+    def _chat(self, schemas: list | None, on_text) -> object:
+        if schemas is not None:
+            dropped = fit(self.messages, schemas, self.session.cfg["llm"]["context"])
+            if dropped:
+                note(f"context nearly full: shortened {dropped} older message(s)")
+        return self.llm.chat(self.messages, schemas, on_text=on_text, cancel=self.cancel)
+
+    def _ask(self, text: str, on_tool: Callable | None, on_text: Callable[[str], None] | None) -> str:
         self.cancel.clear()
-        self.messages[0] = self._system()       # current time, current tools
-        self.messages.append({"role": "user", "content": text})
+        self.messages[0] = self._system()       # current tools; the date changes it once a day
+        # The clock time rides on the request, not in the system prompt: the
+        # prompt stays identical from call to call, which the server can reuse.
+        self.messages.append({"role": "user", "content": f"[{dt.datetime.now():%H:%M}] {text}"})
         if self.session is None:
-            reply = self.llm.chat(self.messages, on_text=on_text, cancel=self.cancel)
+            reply = self._chat(None, on_text)
             self.messages.append(reply.message())
             return reply.content.strip()
 
         cfg = self.session.cfg
         turn = Turn(self.session, cancel=self.cancel, on_tool=on_tool, exclude=self.exclude, agent=self)
         schemas = [t.schema() for t in self.session.tools(self.exclude).values()]
-        # Plan and self-check, only for multi-step requests and not in helper
-        # agents. The first answer is held back then, so nothing is said twice.
-        check = self.system is None and cfg.get("agent", {}).get("self_check", True) and multi_step(text)
-        if check:
-            self.messages[-1] = {"role": "user", "content": text + PLAN}
-        used_tools = nudged = False
+        self_check = self.system is None and cfg.get("agent", {}).get("self_check", True)
+        tool_calls = 0
+        checked = nudged = False
 
         for step in range(self.max_steps or cfg["llm"]["max_steps"]):
-            reply = self.llm.chat(self.messages, schemas, on_text=None if check else on_text, cancel=self.cancel)
+            # A request that has made two or more tool calls gets one self-check
+            # round before its answer. That answer is held back (not streamed),
+            # so nothing is said twice; every other reply streams.
+            hold = self_check and not checked and tool_calls >= 2
+            reply = self._chat(schemas, None if hold else on_text)
             content, calls, cancelled = reply.content, reply.calls, self.cancel.is_set()
 
-            if check and not calls and not cancelled:
-                check = False
-                if used_tools:
-                    self.messages += [reply.message(), {"role": "user", "content": SELF_CHECK}]
-                    note("self-check")
-                    continue
-                if on_text and content:         # answered without tools: nothing to check, say it now
-                    on_text(content)
+            if hold and not calls and not cancelled:
+                checked = True
+                self.messages += [reply.message(), {"role": "user", "content": SELF_CHECK}]
+                note("self-check")
+                continue
             if not calls and not content.strip() and not cancelled and step > 0 and not nudged:
                 # Some models end with an empty turn after a tool result (all of
                 # it went into hidden thinking). Ask once instead of going silent.
@@ -137,10 +165,10 @@ class Agent:
                     if on_tool:
                         on_tool(call.name, args or {})
                     out = dispatch(turn, call.name, args)
-                    if on_tool and out.startswith(("REFUSED", "ERROR", "bad arguments", "unknown tool")):
+                    if on_tool and out.startswith(FAILED):
                         on_tool(call.name, args or {}, result=out)
                 self.messages.append({"role": "tool", "tool_call_id": call.id, "content": out})
-            used_tools = True
+            tool_calls += len(calls)
             if self.cancel.is_set():
                 return ""
             if turn.end_reply:

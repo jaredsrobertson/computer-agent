@@ -178,12 +178,12 @@ class GuardCommands(Base):
                 self.session(commands={"safe": [entry]})
 
 
-@tool("t_fetch", "test: reads outside content", {"q": {"type": "string"}}, ("q",), taints=True)
+@tool("t_fetch", "test: reads outside content", {"q": {"type": "string"}}, ("q",))
 def _fetch(turn, q):
     return f"page about {q}"
 
 
-@tool("t_send", "test: sends data out", {"url": {"type": "string"}}, ("url",), outbound=True)
+@tool("t_send", "test: sends data out", {"url": {"type": "string"}}, ("url",), outbound=True, trusted=True)
 def _send(turn, url):
     return f"sent {url}"
 
@@ -230,6 +230,15 @@ class Dispatch(Base):
         dispatch(Turn(s), "t_send", {"url": "http://d"})
         self.assertEqual(len(self.asked), 2)
 
+    def test_results_mark_the_conversation_unless_trusted(self):
+        s = self.session(commands={"safe": ["echo TEXT"]})
+        dispatch(Turn(s), "t_send", {"url": "u"})                      # trusted tool
+        dispatch(Turn(s), "t_boom", {})                                # failed: nothing was read
+        dispatch(Turn(s), "run_command", {"command": "rm x"})          # refused
+        self.assertEqual(s.outside, [])
+        dispatch(Turn(s), "run_command", {"command": "echo hi"})       # another program's output
+        self.assertEqual(s.outside, ["run_command"])
+
     def test_every_call_is_logged(self):
         s = self.session()
         dispatch(Turn(s), "t_boom", {})
@@ -237,14 +246,42 @@ class Dispatch(Base):
 
 
 class FileTools(Base):
-    def test_read_marks_outside_files_only(self):
+    def test_own_files_are_trusted_and_downloads_are_not(self):
         s = self.session()
         (self.home / "cfgdir/own.conf").write_text("mine")
         (self.home / "docs/download.txt").write_text("theirs")
         self.assertEqual(dispatch(Turn(s), "read_file", {"path": str(self.home / "cfgdir/own.conf")}), "mine")
+        dispatch(Turn(s), "list_dir", {"path": str(self.home / "cfgdir")})
+        dispatch(Turn(s), "search", {"text": "mine"})
         self.assertEqual(s.outside, [])
         dispatch(Turn(s), "read_file", {"path": str(self.home / "docs/download.txt")})
-        self.assertEqual(s.outside, [f"file {self.home}/docs/download.txt"])
+        self.assertEqual(s.outside, ["read_file"])
+
+    def test_read_in_pages(self):
+        s = self.session()
+        f = self.home / "cfgdir/long.txt"
+        f.write_text("".join(f"line {i}\n" for i in range(1, 601)))
+        first = dispatch(Turn(s), "read_file", {"path": str(f)})
+        self.assertTrue(first.startswith(f"[{f}: lines 1-250 of 600; continue with offset=251]\nline 1\n"))
+        self.assertTrue(first.endswith("line 250\n"))
+        last = dispatch(Turn(s), "read_file", {"path": str(f), "offset": 501})
+        self.assertTrue(last.startswith(f"[{f}: lines 501-600 of 600; end of file]\nline 501\n"))
+        self.assertEqual(dispatch(Turn(s), "read_file", {"path": str(f), "offset": 10, "limit": 2}),
+                         f"[{f}: lines 10-11 of 600; continue with offset=12]\nline 10\nline 11\n")
+
+    def test_search(self):
+        s = self.session(files={"deny": [f"{self.home}/cfgdir/secret/*"]})
+        (self.home / "cfgdir/secret").mkdir()
+        (self.home / "cfgdir/a.lua").write_text("x = 1\nbind(SUPER + G, toggle)\n")
+        (self.home / "cfgdir/secret/k").write_text("SUPER token\n")
+        (self.home / "docs/n.txt").write_text("super in a download\n")
+        self.assertEqual(dispatch(Turn(s), "search", {"text": "SUPER"}),
+                         f"{self.home}/cfgdir/a.lua:2:bind(SUPER + G, toggle)")
+        self.assertEqual(dispatch(Turn(s), "search", {"text": "nothing-like-this"}), "no match")
+        out = dispatch(Turn(s), "search", {"text": "super", "path": str(self.home / "docs")})
+        self.assertEqual(out, f"{self.home}/docs/n.txt:1:super in a download")
+        self.assertEqual(s.outside, ["search"])                    # hits from a download are outside content
+        self.assertTrue(dispatch(Turn(s), "search", {"text": "x", "path": "/etc"}).startswith("REFUSED"))
 
     def test_edit_shows_diff_backs_up_and_keeps_mode(self):
         s = self.session()
@@ -258,6 +295,20 @@ class FileTools(Base):
         self.assertIn("-two\n+2\n", self.asked[0])
         self.assertEqual(len(list((self.home / "state/backups").rglob("a.sh"))), 1)
 
+    def test_several_edits_are_one_approval_and_all_or_nothing(self):
+        s = self.session()
+        f = self.home / "cfgdir/a"
+        f.write_text("alpha\nbeta\ngamma\n")
+        out = dispatch(Turn(s), "edit_file", {"path": str(f), "edits": [{"old": "alpha", "new": "A"},
+                                                                         {"old": "gamma", "new": "C"}]})
+        self.assertIn("written", out)
+        self.assertEqual((f.read_text(), len(self.asked)), ("A\nbeta\nC\n", 1))
+        out = dispatch(Turn(s), "edit_file", {"path": str(f), "edits": [{"old": "beta", "new": "B"},
+                                                                         {"old": "missing", "new": "x"}]})
+        self.assertIn("found 0 times", out)
+        self.assertEqual((f.read_text(), len(self.asked)), ("A\nbeta\nC\n", 1))
+        self.assertTrue(dispatch(Turn(s), "edit_file", {"path": str(f)}).startswith("ERROR"))
+
     def test_diff_is_readable_without_a_final_newline(self):
         s = self.session()
         f = self.home / "cfgdir/a"
@@ -270,8 +321,8 @@ class FileTools(Base):
         s = self.session(answers=[False])
         f = self.home / "cfgdir/a"
         f.write_text("x")
-        self.assertEqual(dispatch(Turn(s), "write_file", {"path": str(f), "content": "y"}), "REFUSED: user declined")
-        self.assertEqual(f.read_text(), "x")
+        out = dispatch(Turn(s), "write_file", {"path": str(f), "content": "y"})
+        self.assertEqual((out, f.read_text()), ("REFUSED: user declined", "x"))
 
     def test_edit_needs_one_match_and_writes_stay_in_roots(self):
         s = self.session()

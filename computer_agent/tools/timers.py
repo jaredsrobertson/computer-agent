@@ -48,7 +48,7 @@ def _set(minutes, at: str, message: str) -> str:
       {"action": {"type": "string", "enum": ["set", "list", "cancel"]},
        "minutes": {"type": "number"}, "at": {"type": "string", "description": "HH:MM"},
        "message": STRING, "id": {"type": "string", "description": "for cancel: an id from list, or all"}},
-      ("action",), hint='timer for reminders ("remind me in 10 minutes to ...").')
+      ("action",), trusted=True, hint='timer for reminders ("remind me in 10 minutes to ...").')
 def timer(turn: Turn, action: str, minutes: float | None = None, at: str = "", message: str = "",
           id: str = "") -> str:
     if action == "set":
