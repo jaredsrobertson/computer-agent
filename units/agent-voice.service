@@ -1,0 +1,13 @@
+[Unit]
+Description=computer-agent voice loop (wake word or push-to-talk)
+PartOf=graphical-session.target
+After=graphical-session.target pipewire.service llama-swap.service
+
+[Service]
+ExecStart=%h/.local/bin/agent --voice
+Restart=on-failure
+RestartSec=10
+# Output: journalctl --user -u agent-voice -f
+
+[Install]
+WantedBy=graphical-session.target

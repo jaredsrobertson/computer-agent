@@ -1,0 +1,10 @@
+# Arch packages computer-agent uses. install.sh reports the missing ones.
+uv
+llama-swap
+bubblewrap          # python tool sandbox
+poppler             # pdftotext: PDFs
+grim                # look_at_screen
+tesseract           # OCR fallback
+tesseract-data-eng
+# llama-server: from a llama.cpp package built for this machine's GPU
+# (llama.cpp-cuda-aidock-bin on the laptop). Not listed: it differs per machine.

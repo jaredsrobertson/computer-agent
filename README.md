@@ -7,24 +7,29 @@ not by the model.
 Status: files (paged read, search, edit), commands (local, remote, shell),
 desktop control, music, reminders, web search, documents and screen (vision
 model, OCR fallback), python sandbox, saved notes, coding jobs (Claude Code),
-MCP servers, search of the user's notes by meaning, voice. The installer
-follows.
+MCP servers, search of the user's notes by meaning, voice.
 
-## Run
+## Install
 
-    uv venv && uv pip install -e '.[web]'      # [web]: web_search (ddgs)
-    .venv/bin/agent --check
-    .venv/bin/agent                       # REPL
-    .venv/bin/agent "is quickshell running?"
-    .venv/bin/agent --chat                # plain chat, no tools
+    git clone https://github.com/jaredsrobertson/computer-agent ~/src/computer-agent
+    ~/src/computer-agent/install.sh [--enable-voice] [--enable-webui]
 
-Needs a running OpenAI-compatible server (default `http://127.0.0.1:9292`).
-Optional programs: `bwrap` (python tool), `pdftotext` (PDFs), `grim` (screen),
-`tesseract` (OCR fallback), `claude` (coding jobs).
+(With the dotfiles: `dots agent [same options]` clones or updates and runs it.)
+It creates `~/.local/share/computer-agent/venv`, writes the `agent` launcher to
+`~/.local/bin`, links `llama-swap/config.yaml` and the units in `units/`,
+enables llama-swap, and installs Open WebUI (models from llama-swap) in its own
+venv. Voice and Open WebUI are started at login only with the `--enable-*`
+options. Missing packages are listed (`packages.txt`), not installed.
+
+    agent --check
+    agent                                  # REPL
+    agent "is quickshell running?"
+    agent --chat                           # plain chat, no tools
 
 ## Config
 
-Three TOML layers, later wins (tables merge, lists are replaced):
+Three TOML layers, later wins (tables merge; lists are replaced, except the
+deny lists under `[files]`, which add up):
 
 1. `computer_agent/defaults.toml`: every key, with comments
 2. `~/.config/computer-agent/config.toml`: the desktop (file roots, command
@@ -53,11 +58,12 @@ Three TOML layers, later wins (tables merge, lists are replaced):
 
 ## Voice
 
-    uv pip install -e '.[voice]'
-    uv pip install --no-deps openwakeword    # its declared Linux dependency (tflite) has no 3.12 builds
     agent --fetch-voice                      # models named in [voice]; a custom wake word is your own file
     agent --voice-debug                      # mic level, wake-word score
-    agent --voice
+    agent --voice                            # or: systemctl --user start agent-voice
+
+openWakeWord is installed with `--no-deps`: its declared Linux dependency
+(tflite-runtime) has no Python 3.12 builds; it runs on onnxruntime instead.
 
 Wake word or `agent --ptt` (a keybind) starts a request; the reply is spoken.
 Approvals are a random two-digit code the agent says and you say back. File
