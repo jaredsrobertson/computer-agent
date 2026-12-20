@@ -95,10 +95,14 @@ def _unnumber(snippet: str) -> str:
     return _NUMBERED.sub("", snippet)
 
 
-def _write(turn: Turn, p: Path, new: str, verb: str) -> str:
+def _not_by_voice(turn: Turn) -> None:
     if turn.session.voice:
         raise Refused("files are not changed by voice: the change cannot be shown. The user can ask again in "
                       "a terminal (`agent`)")
+
+
+def _write(turn: Turn, p: Path, new: str, verb: str) -> str:
+    _not_by_voice(turn)
     old = p.read_text() if p.exists() else ""
     if old == new:
         return Own("no change")
@@ -126,6 +130,7 @@ EDIT = {"type": "object", "properties": {"old": STRING, "new": STRING}, "require
        "edits": {"type": "array", "items": EDIT, "description": "instead of old/new: several replacements"}},
       ("path",))
 def edit_file(turn: Turn, path: str, old: str = "", new: str = "", edits: list | None = None) -> str:
+    _not_by_voice(turn)
     p = turn.guard.path(path)
     changes = [(e.get("old", ""), e.get("new", "")) for e in edits] if edits else [(old, new)]
     if not all(o for o, _ in changes):
@@ -146,5 +151,6 @@ def edit_file(turn: Turn, path: str, old: str = "", new: str = "", edits: list |
 @tool("write_file", "Create or overwrite a whole file. The user confirms after seeing the diff.",
       {"path": STRING, "content": STRING}, ("path", "content"))
 def write_file(turn: Turn, path: str, content: str) -> str:
+    _not_by_voice(turn)
     p = turn.guard.path(path)
     return _write(turn, p, content, "Write" if p.exists() else "Create")

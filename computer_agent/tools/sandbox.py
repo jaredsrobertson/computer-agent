@@ -42,7 +42,8 @@ def prelude(cfg: dict) -> str:
 
 @tool("python", "Run Python code in a sandbox and get its printed output. By design it has no network and no "
       "access to the user's files (errors about those are expected, not faults). For calculations, conversions, "
-      "parsing text already in the conversation. print() what you need.",
+      "parsing text already in the conversation. Standard library only (no pip packages: zoneinfo for time "
+      "zones, datetime, math, json). print() what you need.",
       {"code": STRING}, ("code",), trusted=True,
       when=lambda cfg: bool(cfg["python"].get("enabled")) and bool(shutil.which("bwrap"))
       and Path(cfg["python"]["interpreter"]).exists(),

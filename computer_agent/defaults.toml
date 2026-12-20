@@ -187,6 +187,7 @@ max_record_s = 20
 # silently the conversation ends: history and outside-content mark are cleared.
 follow_up_s  = 5
 barge_in     = true             # the wake word while it talks or thinks stops it
+barge_threshold = 0             # wake-word score that interrupts; 0: the same as threshold
 input_device = ""               # number or name (agent --devices); empty: system default
 input_gain   = 1.0
 output_device = ""

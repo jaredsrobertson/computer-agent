@@ -3,6 +3,7 @@ approvals, against stand-in audio parts (no audio devices or models needed)."""
 
 import random
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -69,7 +70,8 @@ class Speech(unittest.TestCase):
     def test_markup_and_empty_pieces_are_dropped(self):
         sp, said = self.speaker()
         sp.say("--- ``` [link](http://x) ok")
-        self.assertEqual(said, ["link ok"])
+        sp.say("[14:41] It is 14:41.")
+        self.assertEqual(said, ["link ok", "It is 14:41."])
 
 
 class End(Exception):
@@ -163,6 +165,27 @@ class Approval(Base):
         out = dispatch(Turn(session), "edit_file", {"path": str(f), "old": "x", "new": "y"})
         self.assertTrue(out.startswith("REFUSED: files are not changed by voice"))
         self.assertEqual((f.read_text(), asked), ("x", []))
+        missing = dispatch(Turn(session), "edit_file", {"path": str(self.home / "cfgdir/nope"), "old": "a", "new": "b"})
+        self.assertTrue(missing.startswith("REFUSED: files are not changed by voice"))     # refused before anything
+
+
+class Barge(Base):
+    def test_lower_barge_threshold_and_ptt(self):
+        p = parts(["quiet", "wake"], [], [])
+        p.wake = lambda f: 0.3 if f == "wake" else 0.0
+        v = loop.Voice(self.cfg(), p, "computer")
+        self.assertFalse(v.watch(lambda: bool(p.feed.script)))          # 0.3 < threshold 0.5
+        p.feed.script = ["quiet", "wake"]
+        v.v["barge_threshold"] = 0.25
+        self.assertTrue(v.watch(lambda: True))
+        threading.Timer(0.1, v.ptt.set).start()                          # push-to-talk while it speaks
+        self.assertTrue(v.watch(lambda: True))
+
+    def test_only_the_wake_word(self):
+        self.assertTrue(loop._only("Computer.", "computer"))
+        self.assertTrue(loop._only("hey jarvis", "hey jarvis"))
+        self.assertFalse(loop._only("computer what time is it", "computer"))
+        self.assertFalse(loop._only("", "computer"))
 
 
 class Loop(Base):

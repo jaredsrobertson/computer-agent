@@ -20,6 +20,7 @@ REPL: /model NAME, /models, /chat, /tools, /clear, /help.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -175,12 +176,15 @@ def run_voice(cfg: dict, session: Session, approve: dict, log: ActionLog, device
     loop.start(voice)
     log.write(tool="session", args={"mode": "voice", "model": session.llm.model})
     try:
-        return loop.run(cfg, voice, Agent(session.llm, session), log, on_tool=show_tool)
+        loop.run(cfg, voice, Agent(session.llm, session), log, on_tool=show_tool)
     except KeyboardInterrupt:
         print()
-        return 0
-    finally:
-        desktop_env.state(cfg, "idle")
+    desktop_env.state(cfg, "idle")
+    # The audio and model libraries keep native threads that crash when the
+    # interpreter tears them down: leave without that teardown.
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
 
 
 def repl(cfg: dict, llm: LLM, make_agent, chat: bool) -> int:

@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable
 
 SPLIT = re.compile(r"(?<=[.!?;:])\s+|\n+")
-MARKUP = re.compile(r"[*_#`>|]+|-{2,}|\[(.*?)\]\(.*?\)")
+MARKUP = re.compile(r"[*_#`>|]+|-{2,}|\[(.*?)\]\(.*?\)|^\[\d{1,2}:\d\d\]")      # last: an echoed time prefix
 
 
 def kokoro(v: dict, directory) -> Callable[[str], tuple]:

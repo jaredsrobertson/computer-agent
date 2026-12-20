@@ -115,19 +115,32 @@ class Voice:
         return self.p.transcribe(self.p.concat(frames)).strip()
 
     def watch(self, busy: Callable[[], bool]) -> bool:
-        """While busy(): the wake word or push-to-talk interrupts. True if it did."""
+        """While busy(): the wake word or push-to-talk interrupts. True if it did.
+        The wake word competes with the agent's own voice from the speakers, so
+        it has its own, usually lower, threshold; the best score is reported."""
         barge = self.v.get("barge_in", True)
+        limit = float(self.v.get("barge_threshold") or self.v["threshold"])
         self.p.wake_reset()
         self.ptt.clear()
-        while busy():
-            if self.confirming.is_set():
-                time.sleep(0.05)
-                continue
-            frame = self.p.feed.get(timeout=0.05)
-            if self.ptt.is_set() or (barge and frame is not None and self.p.wake(frame) >= self.v["threshold"]):
-                self.ptt.clear()
-                return True
-        return False
+        peak = 0.0
+        try:
+            while busy():
+                if self.confirming.is_set():
+                    time.sleep(0.05)
+                    continue
+                frame = self.p.feed.get(timeout=0.05)
+                if self.ptt.is_set():
+                    self.ptt.clear()
+                    return True
+                if barge and frame is not None:
+                    score = self.p.wake(frame)
+                    peak = max(peak, score)
+                    if score >= limit:
+                        return True
+            return False
+        finally:
+            if barge and peak > 0.05:
+                status(f"best wake-word score while busy: {peak:.2f} (barge_threshold {limit:g})")
 
     # --- talking with the agent -------------------------------------------------------
     def respond(self, agent, text: str, on_tool=None) -> bool:
@@ -224,6 +237,9 @@ def run(cfg: dict, voice: Voice, agent, log, on_tool=None, once: bool = False) -
                 return 0
             continue
         print(f"\033[36m> {heard}\033[0m", file=sys.stderr)
+        if _only(heard, voice.phrase):          # just the wake word again: listen for the request
+            mode = "request"
+            continue
         log.write(tool="heard", args={"text": heard})
         if " ".join(re.sub(r"[^a-z ]", "", heard.lower()).split()) in STOP_WORDS:
             status("ok, cancelled")
@@ -236,6 +252,11 @@ def run(cfg: dict, voice: Voice, agent, log, on_tool=None, once: bool = False) -
         mode = "request" if interrupted else ("follow" if follow > 0 and not voice.gaming() else "wake")
         if mode == "wake":
             agent.reset()
+
+
+def _only(heard: str, phrase: str) -> bool:
+    words = re.sub(r"[^a-z ]", "", heard.lower()).split()
+    return bool(words) and words == phrase.lower().split()
 
 
 # --- process side -------------------------------------------------------------------
