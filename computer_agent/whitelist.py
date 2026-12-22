@@ -8,10 +8,13 @@ argument the entry does not provide for is a refusal, not a pass.
     dotfiles diff [--stat] PATH...       optional flag, any number of paths
     journalctl -u NAME [-n NUMBER]       flag that takes a value
     dotfiles commit -m TEXT              one free-text argument
+    dotfiles restore WPATH WPATH...      paths the command writes
 
     NAME     letters, digits and @ . : + ~ ^ _ -
     NUMBER   digits
     PATH     a path the file guard allows for reading
+    WPATH    a path the file guard allows for writing (deny_write and the
+             agent's own files are refused, as for edit_file)
     TEXT     anything that does not start with a dash
     X?       optional          X...     zero or more
     [-f] [-n NUMBER]           optional flag, anywhere after the fixed words
@@ -24,7 +27,7 @@ import shlex
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-KINDS = ("NAME", "NUMBER", "PATH", "TEXT")
+KINDS = ("NAME", "NUMBER", "PATH", "WPATH", "TEXT")
 _NAME = re.compile(r"[\w@.:+~^-]+")
 _SLOT = re.compile(rf"({'|'.join(KINDS)})(\?|\.\.\.)?")
 
@@ -70,16 +73,17 @@ class Entry:
     def starts(self, argv: list[str]) -> bool:
         return tuple(argv[: len(self.fixed)]) == self.fixed
 
-    def check(self, argv: list[str], check_path: Callable[[str], object]) -> None:
-        """Raise NoMatch unless the words after the fixed part are allowed."""
+    def check(self, argv: list[str], check_path: Callable[[str, bool], object]) -> None:
+        """Raise NoMatch unless the words after the fixed part are allowed.
+        check_path(arg, write) raises the guard's own refusal."""
         def value(kind: str, arg: str) -> None:
             ok = (not arg.startswith("-")) and (
-                kind == "TEXT" or (kind == "NAME" and _NAME.fullmatch(arg)) or
-                (kind == "NUMBER" and arg.isdigit()) or kind == "PATH")
+                kind in ("TEXT", "PATH", "WPATH") or (kind == "NAME" and _NAME.fullmatch(arg)) or
+                (kind == "NUMBER" and arg.isdigit()))
             if not ok:
                 raise NoMatch(f"{arg!r} is not a {kind.lower()}")
-            if kind == "PATH":
-                check_path(arg)         # raises the guard's own refusal
+            if kind in ("PATH", "WPATH"):
+                check_path(arg, kind == "WPATH")
 
         rest = list(argv[len(self.fixed):])
         slots = list(self.slots)

@@ -28,11 +28,15 @@ def call(name: str, args: dict, index: int = 0) -> list[dict]:
 
 class FakeServer:
     """Answers /v1/chat/completions with the next scripted reply (a list of
-    stream deltas) and records every request body."""
+    stream deltas) and records every request body and GET path. Model m-a
+    reports an 8192-token context; prompt_tokens, when set, is sent as the
+    stream's usage."""
 
     def __init__(self, replies: list[list[dict]] | None = None):
         self.replies = list(replies or [])
         self.requests: list[dict] = []
+        self.paths: list[str] = []
+        self.prompt_tokens: int | None = None
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -47,7 +51,10 @@ class FakeServer:
                 self.wfile.write(body)
 
             def do_GET(self):
-                if self.path == "/v1/models":
+                outer.paths.append(self.path)
+                if self.path == "/upstream/m-a/props":
+                    self._send(json.dumps({"default_generation_settings": {"n_ctx": 8192}}).encode())
+                elif self.path == "/v1/models":
                     self._send(json.dumps({"data": [{"id": "m-b"}, {"id": "m-a"}]}).encode())
                 elif self.path == "/running":
                     self._send(json.dumps({"running": [{"model": "m-a", "state": "ready"}]}).encode())
@@ -57,10 +64,6 @@ class FakeServer:
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 outer.requests.append(body)
-                if self.path == "/v1/embeddings":
-                    data = [{"index": i, "embedding": [t.count("cat") + 0.01, t.count("dog") + 0.01]}
-                            for i, t in enumerate(body["input"])]
-                    return self._send(json.dumps({"data": list(reversed(data))}).encode())
                 if not outer.replies:
                     return self.send_error(500, "no scripted reply left")
                 deltas = outer.replies.pop(0)
@@ -68,6 +71,9 @@ class FakeServer:
                     content = "".join(d.get("content", "") for d in deltas)
                     return self._send(json.dumps({"choices": [{"message": {"content": content}}]}).encode())
                 lines = [f"data: {json.dumps({'choices': [{'delta': d}]})}\n\n" for d in deltas]
+                if outer.prompt_tokens:
+                    usage = {"choices": [], "usage": {"prompt_tokens": outer.prompt_tokens}}
+                    lines.append(f"data: {json.dumps(usage)}\n\n")
                 self._send("".join(lines + ["data: [DONE]\n\n"]).encode(), "text/event-stream")
 
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)

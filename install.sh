@@ -2,15 +2,17 @@
 # =============================================================================
 # install.sh — set up computer-agent for this user. Safe to run again.
 #
-#   ./install.sh [--enable-voice] [--enable-webui] [--no-voice] [--no-webui]
+#   ./install.sh [--enable-voice|--disable-voice] [--enable-webui] [--no-voice] [--no-webui]
 #
 #   venv         ~/.local/share/computer-agent/venv (Python 3.12 via uv), this
 #                repo installed editable with the web and voice extras
 #   launcher     ~/.local/bin/agent
-#   llama-swap   ~/.config/llama-swap/config.yaml -> this repo's file (an
-#                existing file is kept as config.yaml.bak-<time>)
-#   units        llama-swap (enabled), agent-voice and open-webui (linked;
-#                enabled only with --enable-voice / --enable-webui)
+#   llama-swap   ~/.config/llama-swap/config.yaml -> llama-swap/<laptop|desktop>.yaml
+#                (an existing file is kept as config.yaml.bak-<time>)
+#   units        llama-swap (enabled), open-webui (linked; enabled only with
+#                --enable-webui), agent-voice (linked, never enabled: the
+#                desktop session starts it when this machine opts in with
+#                --enable-voice, which writes ~/.local/state/computer-agent/voice-autostart)
 #   Open WebUI   its own venv in ~/.local/share/open-webui (large: pulls torch)
 #   migration    notes and voice models from the old agent, if present
 #
@@ -30,14 +32,15 @@ BIN="$HOME/.local/bin"
 OLD_DATA="$DATA/agent"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 
-VOICE=true WEBUI=true ENABLE_VOICE=false ENABLE_WEBUI=false
+VOICE=true WEBUI=true ENABLE_VOICE=false DISABLE_VOICE=false ENABLE_WEBUI=false
 for arg in "$@"; do
     case "$arg" in
         --enable-voice) ENABLE_VOICE=true ;;
+        --disable-voice) DISABLE_VOICE=true ;;
         --enable-webui) ENABLE_WEBUI=true ;;
         --no-voice)     VOICE=false ;;
         --no-webui)     WEBUI=false ;;
-        -h|--help)      sed -n '3,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help)      sed -n '3,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "install.sh: unknown option $arg" >&2; exit 2 ;;
     esac
 done
@@ -92,14 +95,19 @@ chmod 755 "$launcher"
 say "$launcher -> $VENV/bin/agent"
 
 # --- llama-swap ------------------------------------------------------------------------
+# One file per machine role: the models that fit differ (8 GB laptop GPU, 12 GB desktop).
 section "llama-swap"
-cfg="$CONF/llama-swap/config.yaml"
+role=desktop
+compgen -G "/sys/class/power_supply/BAT*" >/dev/null && role=laptop
+cfg="$CONF/llama-swap/config.yaml" src="$REPO/llama-swap/$role.yaml"
 mkdir -p "$(dirname "$cfg")"
-if [[ -L "$cfg" && "$(readlink -f "$cfg")" == "$REPO/llama-swap/config.yaml" ]]; then
-    say "config linked"
+if [[ ! -f "$src" ]]; then
+    warn "no llama-swap/$role.yaml in the repo: $cfg left as it is"
+elif [[ -L "$cfg" && "$(readlink -f "$cfg")" == "$src" ]]; then
+    say "config linked ($role)"
 else
-    [[ -e "$cfg" ]] && mv "$cfg" "$cfg.bak-$STAMP" && say "kept the old config as $cfg.bak-$STAMP"
-    ln -s "$REPO/llama-swap/config.yaml" "$cfg" && say "config linked"
+    [[ -e "$cfg" || -L "$cfg" ]] && mv "$cfg" "$cfg.bak-$STAMP" && say "kept the old config as $cfg.bak-$STAMP"
+    ln -s "$src" "$cfg" && say "config linked ($role)" && systemctl --user try-restart llama-swap.service
 fi
 
 # --- units ---------------------------------------------------------------------------------
@@ -118,9 +126,21 @@ enable() {
     else warn "$1: could not enable"; fi
 }
 enable llama-swap
-if $VOICE && $ENABLE_VOICE; then enable agent-voice
-elif systemctl --user is-enabled --quiet agent-voice.service 2>/dev/null; then say "agent-voice: enabled"
-else say "agent-voice: linked, not enabled (--enable-voice)"; fi
+# Voice: never enabled as a unit (the desktop starts its session units after
+# importing the environment); the opt-in is a file the session checks.
+marker="$STATE/computer-agent/voice-autostart"
+if systemctl --user is-enabled --quiet agent-voice.service 2>/dev/null; then
+    systemctl --user disable agent-voice.service &>/dev/null
+    ENABLE_VOICE=true                       # was enabled the old way: keep the choice
+fi
+if $DISABLE_VOICE; then
+    rm -f "$marker"; systemctl --user stop agent-voice.service 2>/dev/null
+    say "agent-voice: off at login"
+elif $VOICE && $ENABLE_VOICE; then
+    mkdir -p "$(dirname "$marker")" && touch "$marker"
+    say "agent-voice: starts at login (now: systemctl --user start agent-voice)"
+elif [[ -e "$marker" ]]; then say "agent-voice: starts at login"
+else say "agent-voice: linked, not started at login (--enable-voice)"; fi
 
 # --- Open WebUI -------------------------------------------------------------------------------
 section "Open WebUI"
@@ -156,7 +176,9 @@ if [[ -d "$OLD_DATA" ]]; then
     done
 fi
 old=()
-for p in "$OLD_DATA" "$CONF/agent" "$STATE/agent" "$HOME/.local/bin/uv" "$HOME/.local/bin/uvx"; do
+# index.sqlite: the notes search index (notes search was removed)
+for p in "$OLD_DATA" "$CONF/agent" "$STATE/agent" "$HOME/.local/bin/uv" "$HOME/.local/bin/uvx" \
+         "$STATE/computer-agent/index.sqlite"; do
     [[ -e "$p" ]] && old+=("$p")
 done
 pkgs=()

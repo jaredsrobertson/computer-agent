@@ -71,11 +71,11 @@ class Session:
     outside: list[str] = field(default_factory=list)    # sources of outside content read so far
     providers: list = field(default_factory=list)       # extra tool sources: .tools() -> {name: Tool}
 
-    def tools(self, exclude: tuple[str, ...] = ()) -> dict[str, Tool]:
+    def tools(self) -> dict[str, Tool]:
         found = {n: t for n, t in _TOOLS.items() if t.when is None or t.when(self.cfg)}
         for provider in self.providers:
             found.update(provider.tools())
-        return {n: t for n, t in found.items() if n not in exclude}
+        return found
 
     def taint(self, source: str) -> None:
         if source not in self.outside:
@@ -91,10 +91,7 @@ class Turn:
     session: Session
     cancel: threading.Event = field(default_factory=threading.Event)
     on_tool: Callable | None = None         # on_tool(name, args, result=None): progress for the front end
-    exclude: tuple[str, ...] = ()           # tools not offered in this request
-    agent: object = None                    # the Agent running this request (helper agents share its cancel)
     end_reply: str | None = None            # set by a tool: this is the final reply, no further model call
-    blocked: dict[str, str] = field(default_factory=dict)   # tool name -> why it is off for this request
     searched: set[str] = field(default_factory=set)         # search texts that found nothing in this request
 
     @property
@@ -104,10 +101,6 @@ class Turn:
     @property
     def guard(self) -> Guard:
         return self.session.guard
-
-    def block(self, names: tuple[str, ...], reason: str) -> None:
-        for name in names:
-            self.blocked[name] = reason
 
 
 def _check_arguments(t: Tool, args: dict) -> str | None:
@@ -134,14 +127,12 @@ def _approve_outbound(turn: Turn, t: Tool, args: dict) -> None:
 def dispatch(turn: Turn, name: str, args: dict | None) -> str:
     """Run one tool call. Never raises: refusals and errors are the result."""
     session = turn.session
-    t = session.tools(turn.exclude).get(name)
+    t = session.tools().get(name)
     status = "error"
     if args is None:
         out = "bad arguments: not valid JSON"
     elif t is None:
         out = f"unknown tool {name}"
-    elif name in turn.blocked:
-        out, status = f"REFUSED: {turn.blocked[name]}", "refused"
     elif problem := _check_arguments(t, args):
         out = f"bad arguments: {problem}"
     else:

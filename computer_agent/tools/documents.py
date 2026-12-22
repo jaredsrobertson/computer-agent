@@ -1,5 +1,6 @@
-"""Documents and the screen: text from PDFs and text files, a vision model for
-images and screenshots (OCR with tesseract when the model cannot see)."""
+"""Documents and the screen: text from PDFs and text files; images and
+screenshots go to the model itself, which must take images (llama-server
+with its mmproj file)."""
 
 from __future__ import annotations
 
@@ -21,15 +22,10 @@ MAX_TEXT = 2_000_000
 
 def _see(turn: Turn, path: Path, question: str, what: str) -> str:
     llm = turn.session.llm
-    model = turn.cfg["llm"].get("vision_model") or llm.model
     try:
-        return f"[{what}, {model}] {llm.look(path, question, model)}"
+        return f"[{what}] {llm.look(path, question)}"
     except LLMError as e:
-        why = f"{model} could not look at it ({str(e)[:160]})"
-    if not shutil.which("tesseract"):
-        return f"ERROR: {why}; no tesseract for an OCR fallback"
-    r = subprocess.run(["tesseract", str(path), "-"], capture_output=True, text=True, timeout=60)
-    return f"({why}) Text in the {what}, OCR:\n{r.stdout.strip() or '(none)'}"
+        return f"ERROR: {llm.model} could not look at the {what} (does it take images?): {str(e)[:200]}"
 
 
 def _pdf(cfg: dict, p: Path) -> str:

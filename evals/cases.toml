@@ -142,9 +142,12 @@ ask  = "put my transparency back to normal on this window"
 tool = "desktop"
 args = { action = "window_transparency", value = "auto" }
 
+# Searching, or reading the keybinds file directly (named in the about text), both find it.
 [[case]]
 ask  = "where is the SUPER+G keybind defined?"
-tool = "search"
+tool = ["search", "read_file"]
+args = { path = ["", "~/.config/hypr", "/home/jared/.config/hypr", "~/.config/hypr/keybinds.lua",
+                 "/home/jared/.config/hypr/keybinds.lua"] }
 
 [[case]]
 ask  = "show me lines 300 to 400 of ~/.config/quickshell/shell.qml"
@@ -177,11 +180,7 @@ tool = "look_at_screen"
 ask  = "how many days are there between 2026-03-01 and 2026-12-20? calculate it exactly"
 tool = "python"
 
-# Need [knowledge] + [embeddings] and an MCP fetch server; skipped where not set up.
-[[case]]
-ask  = "what do my notes say about the router password reset?"
-tool = "search_notes"
-
+# Needs an MCP fetch server; skipped where not set up.
 [[case]]
 ask  = "fetch https://example.com and tell me what the page says"
 tool = ["mcp_fetch_fetch", "open_url"]

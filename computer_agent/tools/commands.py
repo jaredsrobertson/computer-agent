@@ -1,7 +1,6 @@
 """Command tools.
 
     run_command     whitelisted argv on this machine, no shell
-    remote_command  the same whitelist on the other machine, over SSH
     shell           any bash line; a typed yes every time, never in voice mode
 """
 
@@ -54,23 +53,6 @@ def run_command(turn: Turn, command: str) -> str:
         return run(expand(turn.cfg, argv), turn.cfg["commands"]["timeout"])
     except FileNotFoundError:
         return f"ERROR: {argv[0]}: command not found"
-
-
-@tool("remote_command", "Run a whitelisted command on the other machine (desktop <-> laptop) over SSH. Same "
-      "whitelist as run_command.", {"command": STRING}, ("command",),
-      when=lambda cfg: bool(cfg.get("peer", {}).get("host")),
-      hint=lambda cfg: f"remote_command reaches the other machine ({cfg['peer']['host']}).")
-def remote_command(turn: Turn, command: str) -> str:
-    peer = turn.cfg["peer"]
-    argv = shlex.split(command)
-    tier = turn.guard.classify(argv)
-    target = f"{peer['user']}@{peer['host']}" if peer.get("user") else peer["host"]
-    if tier == "confirm":
-        turn.guard.require(f"Run on {target}: {command}")
-    # ssh starts in the remote home directory, where relative alias paths resolve too
-    remote = 'PATH="$HOME/.local/bin:$PATH" ' + shlex.join(expand(turn.cfg, argv))
-    ssh = ["ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={peer.get('connect_timeout', 8)}", target, remote]
-    return run(ssh, turn.cfg["commands"]["timeout"])
 
 
 @tool("shell", "Run any bash command line (pipes, &&, globs ok) on this machine. The user sees the exact command "

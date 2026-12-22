@@ -4,7 +4,7 @@
 #   2. ~/.config/computer-agent/config.toml   the desktop's settings (tracked
 #      with the dotfiles: file roots, command whitelist, apps, panels)
 #   3. ~/.config/computer-agent/local.toml    this machine only (untracked:
-#      model names, peer host, MCP servers)
+#      model names, MCP servers, voice devices)
 # Tables merge key by key; lists and values are replaced, except the two
 # deny lists under [files], which add up: a later layer cannot drop an entry.
 # =============================================================================
@@ -14,8 +14,8 @@
 url   = "http://127.0.0.1:9292"
 # A model name from the server (`agent --models`). Set it in local.toml.
 model = ""
-vision_model = ""       # for images and screenshots; empty: the same model
-context   = 16384       # the model's context size in tokens (-c in its llama-server command)
+# Images and screenshots go to this model too: give it its mmproj file.
+context   = 16384       # tokens; used only when the server does not report the model's own (-c)
 max_steps = 10          # tool-call rounds per request before giving up
 think     = false       # false: ask the model to answer without a thinking phase
 timeout   = 600         # seconds; the first request also loads the model
@@ -46,7 +46,8 @@ deny_write = []
 [commands]
 # Whitelist (no shell, no pipes or globs). An entry is the command's fixed
 # first words plus what may follow; anything an entry does not provide for is
-# refused. Placeholders: NAME, NUMBER, PATH (checked against the file roots),
+# refused. Placeholders: NAME, NUMBER, PATH (must be readable for the file
+# guard), WPATH (must be writable for it: for commands that change files),
 # TEXT; NAME? is optional, PATH... is zero or more, [--flag] and [-n NUMBER]
 # are optional flags.
 # safe: run without asking.  confirm: ask first.
@@ -62,14 +63,6 @@ timeout = 60            # seconds per command
 # command and needs a typed y every time; refused in voice mode.
 enabled = false
 timeout = 120
-
-[peer]
-# The other machine, reached over SSH with key auth only (BatchMode). Empty
-# host: no remote_command. Remote commands use the same [commands] whitelist.
-host = ""
-user = ""               # empty: ssh config / current user
-connect_timeout = 8
-
 
 # launch_app: name -> command, started through Hyprland. Names are what you say.
 [apps]
@@ -119,34 +112,6 @@ memory_mb = 2048
 # by hand. The newest, up to max_chars, are shown in every system prompt.
 file      = "~/.local/state/computer-agent/memory.md"
 max_chars = 2000
-
-[coding]
-# coding tool: Claude Code headless (`claude -p`), approved at the keyboard.
-# Jobs run only in these directories or below (a missing one is created after
-# the approval). Empty: no coding tool. Set them in local.toml.
-bin       = "claude"
-workdirs  = []
-allowed_tools   = "Read,Grep,Glob,Edit,Write,Bash(git status:*),Bash(git diff:*),Bash(git log:*)"
-permission_mode = "acceptEdits"
-max_turns = 30
-timeout   = 1800
-
-[embeddings]
-# Model on the model server for search_notes (llama-swap entry with
-# `--embedding --pooling last`). Empty: off. Changing it re-embeds everything.
-model = ""
-index = "~/.local/state/computer-agent/index.sqlite"
-# Put before each search query; models trained with instructions need it, e.g.
-# Qwen3-Embedding: "Instruct: Given a search query, retrieve relevant passages that answer the query\nQuery: "
-query_prefix = ""
-
-[knowledge]
-# search_notes: these folders, searched by meaning. `agent --index` builds the
-# index; later changes are picked up on search, up to auto_index_files files.
-folders    = []
-extensions = [".md", ".txt", ".org", ".rst", ".pdf"]
-top_k      = 6
-auto_index_files = 20
 
 [mcp]
 # MCP servers (stdio), one table each:

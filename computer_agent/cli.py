@@ -8,7 +8,6 @@
     agent --check               health check
     agent --eval [FILE]         replay check: right tool for each request? (evals/cases.toml)
     agent --mcp                 MCP servers and their tools (refreshes the cached tool lists)
-    agent --index               build the search_notes index
     agent --voice               voice loop (wake word / push-to-talk); agent --ptt triggers it
     agent --voice-debug         mic level, wake-word score, speech probability
     agent --devices             audio inputs
@@ -24,7 +23,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import config, desktop_env, embeddings, evals, mcp, prompt, tools  # noqa: F401  (tools: registers them)
+from . import config, desktop_env, evals, mcp, prompt, tools  # noqa: F401  (tools: registers them)
 from .agent import Agent
 from .guard import Guard
 from .llm import LLM, LLMError
@@ -114,12 +113,7 @@ def check(cfg: dict, llm: LLM) -> int:
             if not llm.think and reply.thought:
                 print(f"  warn thinking is still on ({reply.thought} chars): the server ignored the request "
                       "setting; turn it off in the model's llama-server command")
-        model = cfg["embeddings"]["model"]
-        if model:
-            result("embedding model offered", model in names, model)
-            if model in names:
-                dims = len(llm.embed(["probe"], model)[0])
-                result("embedding", dims > 0, f"{dims} dimensions")
+            print(f"  ·    context: {llm.n_ctx()} tokens")
     except LLMError as e:
         result("model server", False, str(e))
     return 0 if ok else 1
@@ -149,19 +143,6 @@ def list_mcp(cfg: dict) -> int:
             print(f"  warn {name}: `tools` names tools it does not have: {', '.join(sorted(unknown))}")
     hub.close()
     return 1 if failed else 0
-
-
-def build_index(cfg: dict, llm: LLM) -> int:
-    if not cfg["embeddings"]["model"] or not cfg["knowledge"]["folders"]:
-        print("set [embeddings].model and [knowledge].folders in local.toml first")
-        return 2
-    index = embeddings.Index(cfg, llm)
-    found = embeddings.files(cfg, Guard(cfg, tty_confirm).deny)
-    todo = index.stale(found)
-    print(f"{len(found)} files, {len(todo)} new or changed")
-    added = index.update(todo, note=lambda m: print(f"\033[2m  {m}\033[0m", file=sys.stderr))
-    print(f"indexed {added} passages from {len(todo)} files")
-    return 0
 
 
 def run_voice(cfg: dict, session: Session, approve: dict, log: ActionLog, device) -> int:
@@ -233,7 +214,6 @@ def main() -> int:
     ap.add_argument("--models", action="store_true", help="list the server's models")
     ap.add_argument("--check", action="store_true", help="health check")
     ap.add_argument("--mcp", action="store_true", help="list MCP servers and tools, refresh their cache")
-    ap.add_argument("--index", action="store_true", help="build the search_notes index")
     ap.add_argument("--voice", action="store_true", help="voice loop")
     ap.add_argument("--ptt", action="store_true", help="push-to-talk: trigger the running voice loop")
     ap.add_argument("--voice-debug", action="store_true", help="mic level and wake-word score")
@@ -272,8 +252,6 @@ def main() -> int:
             return check(cfg, llm)
         if a.mcp:
             return list_mcp(cfg)
-        if a.index:
-            return build_index(cfg, llm)
         if not llm.model:
             print(f"agent: {NO_MODEL}", file=sys.stderr)
             return 2

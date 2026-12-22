@@ -12,11 +12,6 @@ from .registry import Tool
 
 CHAT = "You are a helpful assistant running locally. Be concise."
 
-HELPER = """{base}
-
-You are a helper agent: the main agent handed you one task. Do it with tools, then reply with a complete,
-self-contained report of the result (facts, file paths, numbers, what failed). Do not ask questions back."""
-
 RULES = """Rules:
 - Use tools for facts; never invent file contents or command output.
 - If a tool is REFUSED or returns ERROR, tell the user the reason in one sentence and stop. Do not retry
@@ -28,6 +23,13 @@ RULES = """Rules:
 - Each request starts with the current time in [brackets]; never repeat it in a reply.
 - Speak to the user as "you"; never call them "the user".
 - Replies may be spoken aloud: short, plain sentences, no markdown, no lists or code blocks unless asked."""
+
+
+def stamp(text: str) -> str:
+    """A request as the model sees it: the clock time rides on the request,
+    not in the system prompt, so the prompt stays identical between calls
+    and the server can reuse its work on it."""
+    return f"[{dt.datetime.now():%H:%M}] {text}"
 
 
 def machine() -> str:

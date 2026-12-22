@@ -1,4 +1,4 @@
-"""Web search, documents, screen, python sandbox, memory and coding, against
+"""Web search, documents, screen, python sandbox and memory, against
 stand-in programs and the scripted model server."""
 
 import importlib.util
@@ -108,26 +108,24 @@ class Documents(Base):
         (self.home / "docs/b.bin").write_bytes(b"\0\1\2")
         self.assertIn("looks binary", dispatch(Turn(s), "read_document", {"path": str(self.home / "docs/b.bin")}))
 
-    def test_image_goes_to_the_vision_model(self):
-        s = self.session(replies=[text("a cat")], llm={"vision_model": "eyes"})
+    def test_image_goes_to_the_model(self):
+        s = self.session(replies=[text("a cat")])
         img = self.home / "docs/p.png"
         img.write_bytes(PNG)
         out = dispatch(Turn(s), "read_document", {"path": str(img), "question": "what animal?"})
-        self.assertEqual(out, "[image, eyes] a cat")
+        self.assertEqual(out, "[image] a cat")
         body = self.server.requests[0]
-        self.assertEqual(body["model"], "eyes")
+        self.assertEqual(body["model"], "m-a")
         part = body["messages"][0]["content"]
         self.assertEqual(part[0], {"type": "text", "text": "what animal?"})
         self.assertTrue(part[1]["image_url"]["url"].startswith("data:image/png;base64,iVBOR"))
 
-    def test_ocr_when_the_model_cannot_see(self):
-        stub(self.bin, "tesseract", 'echo "TEXT ON IMAGE"\n')
+    def test_a_model_without_eyes_is_an_error(self):
         s = self.session(replies=[])                            # server answers 500
         img = self.home / "docs/p.png"
         img.write_bytes(PNG)
         out = dispatch(Turn(s), "read_document", {"path": str(img)})
-        self.assertIn("could not look at it", out)
-        self.assertTrue(out.endswith("OCR:\nTEXT ON IMAGE"))
+        self.assertTrue(out.startswith("ERROR: m-a could not look at the image"), out)
 
     def test_screen(self):
         stub(self.bin, "hyprctl", 'echo \'[{"name":"eDP-1","focused":true}]\'\n')
@@ -135,7 +133,7 @@ class Documents(Base):
         (self.home / "p.png").write_bytes(PNG)
         s = self.session(replies=[text("an error dialog")])
         self.assertEqual(dispatch(Turn(s), "look_at_screen", {"question": "what is open?"}),
-                         "[screen, m-a] an error dialog")
+                         "[screen] an error dialog")
         self.assertTrue((self.home / "grim.args").read_text().startswith("-o eDP-1 "))
         self.assertEqual(s.outside, ["look_at_screen"])
 
@@ -182,36 +180,6 @@ class Sandbox(Base):
         self.assertNotIn("python", self.session(python={"interpreter": "/nonexistent/python3"}).tools())
         os.environ["PATH"] = str(self.home / "empty")
         self.assertNotIn("python", self.session(python={"interpreter": sys.executable}).tools())
-
-
-class Coding(Base):
-    def claude(self):
-        stub(self.bin, "claude", f'pwd > {self.home}/cwd; printf "%s\\n" "$@" > {self.home}/claude.args\n'
-                                 'echo \'{"result": "added a test", "num_turns": 4, "is_error": false}\'\n')
-
-    def test_hidden_without_workdirs(self):
-        self.claude()
-        self.assertNotIn("coding", self.session().tools())
-
-    def test_job_runs_in_an_allowed_dir_after_a_typed_yes(self):
-        self.claude()
-        s = self.session(coding={"workdirs": [str(self.home / "proj")]})
-        out = dispatch(Turn(s), "coding", {"task": "add a test", "workdir": str(self.home / "proj/app")})
-        self.assertEqual(out, "job finished: exit 0, 4 turns\nadded a test")
-        self.assertEqual((self.home / "cwd").read_text().strip(), str(self.home / "proj/app"))
-        self.assertIn("(new directory)", self.asked[0])
-        args = (self.home / "claude.args").read_text().split("\n")
-        self.assertEqual(args[:2], ["-p", "add a test"])
-        self.assertTrue(dispatch(Turn(s), "coding", {"task": "x", "workdir": str(self.home)}).startswith("REFUSED"))
-        self.assertTrue(dispatch(Turn(self.session(voice=True, coding={"workdirs": [str(self.home / "proj")]})),
-                                 "coding", {"task": "x", "workdir": str(self.home / "proj")}).startswith("REFUSED"))
-
-    def test_declined_job_does_not_run(self):
-        self.claude()
-        s = self.session(answers=[False], coding={"workdirs": [str(self.home / "proj")]})
-        dispatch(Turn(s), "coding", {"task": "x", "workdir": str(self.home / "proj")})
-        self.assertFalse((self.home / "cwd").exists())
-        self.assertFalse((self.home / "proj").exists())
 
 
 if __name__ == "__main__":

@@ -15,7 +15,6 @@ DESKTOP = {
     "web": {"browser": "env X=1 zen"},
     "apps": {"terminal": "kitty", "Files": "dolphin"},
     "shell": {"enabled": True},
-    "peer": {"host": "desk", "user": ""},
     "commands": {"safe": ["uptime", "dotfiles status"], "confirm": ["theme-switch NAME"],
                  "aliases": {"dotfiles": "git --git-dir=.dotfiles --work-tree=."}},
     "desktop": {
@@ -184,15 +183,6 @@ class Desktop(Base):
 
 
 class Commands(Base):
-    def test_remote_uses_the_same_whitelist(self):
-        self.assertEqual(self.go("remote_command", command="dotfiles status"), "exit 0\nremote-ok")
-        self.assertEqual(self.calls()[-1], "ssh -o BatchMode=yes -o ConnectTimeout=8 desk "
-                         'PATH="$HOME/.local/bin:$PATH" git --git-dir=.dotfiles --work-tree=. status')
-        self.assertTrue(self.go("remote_command", command="rm -rf x").startswith("REFUSED"))
-        out = self.go("remote_command", answers=[False], command="theme-switch nord")
-        self.assertEqual(out, "REFUSED: user declined")
-        self.assertEqual(self.asked, ["Run on desk: theme-switch nord"])
-
     def test_shell_needs_a_typed_yes_and_is_off_in_voice(self):
         self.assertEqual(self.go("shell", command="echo a | tr a b"), "exit 0\nb")
         self.assertIn("echo a | tr a b", self.asked[0])
@@ -202,7 +192,7 @@ class Commands(Base):
     def test_tools_without_config_are_not_offered(self):
         session, _ = make_session(make_cfg(self.home))
         names = set(session.tools())
-        self.assertFalse({"open_url", "launch_app", "ui", "theme", "music", "remote_command", "shell"} & names)
+        self.assertFalse({"open_url", "launch_app", "ui", "theme", "music", "shell"} & names)
         self.assertTrue({"desktop", "timer", "run_command", "read_file"} <= names)
 
     def test_open_url_asks_after_outside_content(self):

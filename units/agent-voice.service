@@ -8,6 +8,5 @@ ExecStart=%h/.local/bin/agent --voice
 Restart=on-failure
 RestartSec=10
 # Output: journalctl --user -u agent-voice -f
-
-[Install]
-WantedBy=graphical-session.target
+# No [Install]: the desktop session starts it after importing its environment
+# when ~/.local/state/computer-agent/voice-autostart exists (install.sh --enable-voice).

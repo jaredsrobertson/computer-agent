@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import datetime as dt
 import json
 import sys
 import threading
@@ -12,8 +11,7 @@ from . import prompt
 from .llm import LLM
 from .registry import Session, Turn, dispatch
 
-KEEP_MESSAGES = 60
-CHARS_PER_TOKEN = 3         # low on purpose: code and paths tokenize worse than prose
+CHARS_PER_TOKEN = 3.0       # until the server has reported a real count; low on purpose
 REPLY_SHARE = 0.25          # part of the context kept free for the reply
 CUT_NOTE = "\n…[cut to save context; run the tool again if this is needed]"
 
@@ -30,25 +28,30 @@ def note(text: str) -> None:
     print(f"\033[2m[agent] {text}\033[0m", file=sys.stderr)
 
 
-def _size(messages: list, schemas: list) -> int:
+def size(messages: list, schemas: list) -> int:
     return len(json.dumps(messages, ensure_ascii=False)) + len(json.dumps(schemas))
 
 
-def fit(messages: list, schemas: list, context_tokens: int) -> int:
+def fit(messages: list, schemas: list, context_tokens: int, request: dict | None = None,
+        chars_per_token: float = CHARS_PER_TOKEN) -> int:
     """Shrink `messages` in place until they fit the model's context: first
     old tool results (cut to their first lines), then whole old exchanges.
-    The system prompt and the current request are never touched. Returns how
-    many messages were cut or dropped."""
-    limit = int(context_tokens * (1 - REPLY_SHARE)) * CHARS_PER_TOKEN
-    current = max(i for i, m in enumerate(messages) if m["role"] == "user")
+    The system prompt and `request` (the user message this request started
+    with; default: the last user message) and everything after it up to the
+    newest two messages are never dropped. Returns how many messages were cut
+    or dropped."""
+    limit = int(context_tokens * (1 - REPLY_SHARE) * chars_per_token)
+    current = next((i for i, m in enumerate(messages) if m is request), None)
+    if current is None:
+        current = max(i for i, m in enumerate(messages) if m["role"] == "user")
     changed = 0
     for i, m in enumerate(messages):            # oldest results first, the newest two stay whole
-        if _size(messages, schemas) <= limit:
+        if size(messages, schemas) <= limit:
             return changed
         if m["role"] == "tool" and i < len(messages) - 2 and len(m["content"]) > 400:
             m["content"] = m["content"][:300] + CUT_NOTE
             changed += 1
-    while _size(messages, schemas) > limit and current > 1:
+    while size(messages, schemas) > limit and current > 1:
         end = next(i for i in range(2, current + 1) if messages[i]["role"] == "user")
         del messages[1:end]                     # one old exchange: user message up to the next one
         current -= end - 1
@@ -57,24 +60,16 @@ def fit(messages: list, schemas: list, context_tokens: int) -> int:
 
 
 class Agent:
-    """session=None: plain chat, no tools.
-    system: a fixed system prompt (helper agents); exclude: tools not offered."""
+    """session=None: plain chat, no tools."""
 
-    def __init__(self, llm: LLM, session: Session | None, *, system: str | None = None,
-                 exclude: tuple[str, ...] = (), max_steps: int | None = None):
+    def __init__(self, llm: LLM, session: Session | None):
         self.llm, self.session = llm, session
-        self.system, self.exclude = system, tuple(exclude)
-        self.max_steps = max_steps
         self.cancel = threading.Event()     # set from outside: stop after the current chunk or tool
+        self.chars_per_token = CHARS_PER_TOKEN
         self.messages: list[dict] = [self._system()]
 
     def _system(self) -> dict:
-        if self.system:
-            text = self.system
-        elif self.session is None:
-            text = prompt.CHAT
-        else:
-            text = prompt.agent(self.session.cfg, self.session.tools(self.exclude))
+        text = prompt.CHAT if self.session is None else prompt.agent(self.session.cfg, self.session.tools())
         return {"role": "system", "content": text}
 
     def reset(self) -> None:
@@ -83,65 +78,65 @@ class Agent:
         if self.session is not None:
             self.session.clear()
 
-    def _trim(self) -> None:
-        if len(self.messages) <= KEEP_MESSAGES:
-            return
-        rest = self.messages[-KEEP_MESSAGES:]
-        while rest and rest[0]["role"] != "user":
-            rest.pop(0)
-        self.messages = [self.messages[0], *rest]
-
     def ask(self, text: str, on_tool: Callable | None = None, on_text: Callable[[str], None] | None = None) -> str:
         """One request. Reply text streams to on_text(piece); returns the reply.
         If it is interrupted or fails, the conversation is as it was before:
         a half-finished exchange would confuse every later request."""
-        self._trim()
-        before = list(self.messages)
+        before = [dict(m) for m in self.messages]       # fit() edits messages in place
         try:
             return self._ask(text, on_tool, on_text)
         except BaseException:
             self.messages = before
             raise
 
-    def _chat(self, schemas: list | None, on_text) -> object:
-        if schemas is not None:
-            dropped = fit(self.messages, schemas, self.session.cfg["llm"]["context"])
-            if dropped:
-                note(f"context nearly full: shortened {dropped} older message(s)")
-        return self.llm.chat(self.messages, schemas, on_text=on_text, cancel=self.cancel)
+    def _chat(self, schemas: list, request: dict, on_text) -> object:
+        context = self.llm.n_ctx()
+        dropped = fit(self.messages, schemas, context, request, self.chars_per_token)
+        if dropped:
+            note(f"context nearly full: shortened {dropped} older message(s)")
+        sent = size(self.messages, schemas)
+        reply = self.llm.chat(self.messages, schemas or None, on_text=on_text, cancel=self.cancel)
+        if reply.prompt_tokens:                 # the server's count: budget with the real ratio from now on
+            self.chars_per_token = min(6.0, max(2.0, sent / reply.prompt_tokens))
+        return reply
 
     def _ask(self, text: str, on_tool: Callable | None, on_text: Callable[[str], None] | None) -> str:
         self.cancel.clear()
         self.messages[0] = self._system()       # current tools; the date changes it once a day
-        # The clock time rides on the request, not in the system prompt: the
-        # prompt stays identical from call to call, which the server can reuse.
-        self.messages.append({"role": "user", "content": f"[{dt.datetime.now():%H:%M}] {text}"})
+        request = {"role": "user", "content": prompt.stamp(text)}
+        self.messages.append(request)
         if self.session is None:
-            reply = self._chat(None, on_text)
+            reply = self._chat([], request, on_text)
             self.messages.append(reply.message())
             return reply.content.strip()
 
         cfg = self.session.cfg
-        turn = Turn(self.session, cancel=self.cancel, on_tool=on_tool, exclude=self.exclude, agent=self)
-        schemas = [t.schema() for t in self.session.tools(self.exclude).values()]
-        self_check = self.system is None and cfg.get("agent", {}).get("self_check", True)
+        turn = Turn(self.session, cancel=self.cancel, on_tool=on_tool)
+        schemas = [t.schema() for t in self.session.tools().values()]
+        self_check = cfg.get("agent", {}).get("self_check", True)
         tool_calls = 0
         checked = nudged = False
 
-        for step in range(self.max_steps or cfg["llm"]["max_steps"]):
+        for step in range(cfg["llm"]["max_steps"]):
             # A request that has made two or more tool calls gets one self-check
             # round before its answer. That answer is held back (not streamed),
             # so nothing is said twice; every other reply streams.
             hold = self_check and not checked and tool_calls >= 2
-            reply = self._chat(schemas, None if hold else on_text)
-            content, calls, cancelled = reply.content, reply.calls, self.cancel.is_set()
+            reply = self._chat(schemas, request, None if hold else on_text)
+            content, calls = reply.content, reply.calls
 
-            if hold and not calls and not cancelled:
+            if self.cancel.is_set():
+                # Keep what was said, never a tool call without its result:
+                # the next request would carry it and the server would refuse.
+                if content.strip():
+                    self.messages.append({"role": "assistant", "content": content})
+                return content.strip()
+            if hold and not calls:
                 checked = True
                 self.messages += [reply.message(), {"role": "user", "content": SELF_CHECK}]
                 note("self-check")
                 continue
-            if not calls and not content.strip() and not cancelled and step > 0 and not nudged:
+            if not calls and not content.strip() and step > 0 and not nudged:
                 # Some models end with an empty turn after a tool result (all of
                 # it went into hidden thinking). Ask once instead of going silent.
                 nudged = True
@@ -150,8 +145,8 @@ class Agent:
                 continue
 
             self.messages.append(reply.message())
-            if not calls or cancelled:
-                if not content.strip() and not cancelled:
+            if not calls:
+                if not content.strip():
                     content = NO_ANSWER
                     if on_text:
                         on_text(content)

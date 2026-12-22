@@ -58,7 +58,7 @@ def run(path: Path, llm: LLM, session: Session) -> int:
             skipped += 1
             continue
         try:
-            reply = llm.chat([system, {"role": "user", "content": case["ask"]}], schemas)
+            reply = llm.chat([system, {"role": "user", "content": prompt.stamp(case["ask"])}], schemas)
         except LLMError as e:
             print(f"  FAIL {case['ask']}  ({e})")
             failed += 1

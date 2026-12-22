@@ -102,14 +102,6 @@ class GuardPaths(Base):
         with self.assertRaises(Refused):
             g.path(str(own / "new.toml"))
 
-    def test_workdirs_default_to_none(self):
-        g = self.session().guard
-        with self.assertRaises(Refused):
-            g.workdir(str(self.home))
-        g = self.session(coding={"workdirs": [str(self.home / "proj")]}).guard
-        self.assertEqual(g.workdir(str(self.home / "proj/sub")), self.home / "proj/sub")
-        with self.assertRaises(Refused):
-            g.workdir(str(self.home))
 
 
 class GuardCommands(Base):
@@ -134,6 +126,16 @@ class GuardCommands(Base):
         for argv in (["rm", "-rf", "/"], ["systemctl", "status", "x"], ["uptimes"], []):
             with self.assertRaises(Refused, msg=argv):
                 g.classify(argv)
+
+    def test_wpath_must_be_writable(self):
+        cfgdir = self.home / "cfgdir"
+        g = self.session(files={"deny_write": [str(cfgdir / "units/*")]}, protected=[cfgdir / "own"],
+                         commands={"confirm": ["git restore WPATH WPATH...", "git show PATH"]}).guard
+        self.assertEqual(g.classify(["git", "restore", str(cfgdir / "a.conf")]), "confirm")
+        self.assertEqual(g.classify(["git", "show", str(cfgdir / "units/x.service")]), "confirm")   # reading is fine
+        for path in (cfgdir / "units/x.service", cfgdir / "own/config.toml", self.home / "docs/f"):
+            with self.assertRaises(Refused, msg=path):
+                g.classify(["git", "restore", str(path)])
 
     def test_nothing_may_follow_unless_the_entry_says_so(self):
         g = self.guard()
@@ -207,13 +209,6 @@ class Dispatch(Base):
         self.assertEqual(dispatch(turn, "nope", {}), "unknown tool nope")
         self.assertEqual(dispatch(turn, "t_off", {}), "unknown tool t_off")
         self.assertEqual(dispatch(turn, "t_boom", {}), "ERROR: RuntimeError: broke")
-
-    def test_excluded_and_blocked_tools(self):
-        s = self.session()
-        self.assertEqual(dispatch(Turn(s, exclude=("t_send",)), "t_send", {"url": "u"}), "unknown tool t_send")
-        turn = Turn(s)
-        turn.block(("t_send",), "the coding job failed")
-        self.assertEqual(dispatch(turn, "t_send", {"url": "u"}), "REFUSED: the coding job failed")
 
     def test_outbound_is_free_until_outside_content_was_read(self):
         s = self.session(answers=[False, True])

@@ -7,7 +7,7 @@ from pathlib import Path
 from support import FakeServer, call, make_cfg, make_session, text
 
 from computer_agent import tools  # noqa: F401
-from computer_agent.agent import NO_ANSWER, TOO_MANY, Agent, fit
+from computer_agent.agent import NO_ANSWER, SELF_CHECK, TOO_MANY, Agent, fit
 from computer_agent.llm import LLM, LLMError
 
 
@@ -65,13 +65,15 @@ class Client(Base):
         self.llm.chat([])
         self.assertNotIn("chat_template_kwargs", self.server.requests[0])
 
-    def test_models_running_once_embed(self):
-        self.start([text("one shot")])
+    def test_models_running_and_context(self):
+        self.start([])
         self.assertEqual(self.llm.models(), ["m-a", "m-b"])
         self.assertEqual(self.llm.running(), ["m-a"])
-        self.assertEqual(self.llm.once("sys", "user"), "one shot")
-        # the server answers in reversed order; the client puts it back
-        self.assertEqual(self.llm.embed(["cat", "dog dog"], "e"), [[1.01, 0.01], [0.01, 2.01]])
+        self.assertEqual(self.llm.n_ctx("m-a"), 8192)          # from /upstream/m-a/props
+        self.assertEqual(self.llm.n_ctx("m-b"), 16384)         # no answer: [llm].context
+        self.assertEqual(self.llm.n_ctx("m-a"), 8192)
+        asked = [p for p in self.server.paths if "props" in p]
+        self.assertEqual(asked, ["/upstream/m-a/props", "/upstream/m-b/props", "/props"])  # once per model
 
     def test_broken_or_short_stream_is_an_error(self):
         self.start([])
@@ -144,6 +146,20 @@ class Context(unittest.TestCase):
         tiny = [{"role": "system", "content": "s"}, {"role": "user", "content": "y" * 9000}]
         fit(tiny, [], 400)                                         # cannot fit: left alone, no loop
         self.assertEqual(len(tiny), 2)
+
+    def test_a_self_check_line_never_pushes_out_the_request(self):
+        request = {"role": "user", "content": "[10:00] the real request"}
+        m = [{"role": "system", "content": "s"}, request,
+             {"role": "assistant", "content": "", "tool_calls": [{"id": "a"}]},
+             {"role": "tool", "tool_call_id": "a", "content": "y" * 3000},
+             {"role": "assistant", "content": "done"}, {"role": "user", "content": SELF_CHECK}]
+        fit(m, [], 300, request)
+        self.assertIs(m[1], request)
+        self.assertEqual(m[-1]["content"], SELF_CHECK)
+
+    def test_measured_token_ratio_sets_the_budget(self):
+        m = self.messages()
+        self.assertEqual(fit(m, [], 6000, chars_per_token=6.0), 0)  # 27,000 chars usable: fits as it is
 
 
 class Evals(unittest.TestCase):
@@ -271,6 +287,33 @@ class Loop(Base):
         self.session.taint("web")
         agent.reset()
         self.assertEqual((len(agent.messages), self.session.outside), (1, []))
+
+    def test_cancel_while_a_call_is_written_leaves_no_call_behind(self):
+        d = str(self.home / "cfgdir")
+        self.start([call("list_dir", {"path": d}), text("next answer")])
+        agent = Agent(self.llm, self.session)
+        chat = self.llm.chat
+
+        def cancelled_mid_stream(*a, **k):
+            reply = chat(*a, **k)
+            agent.cancel.set()
+            return reply
+        self.llm.chat = cancelled_mid_stream
+        self.assertEqual(agent.ask("list it"), "")
+        self.assertEqual([m["role"] for m in agent.messages], ["system", "user"])
+        self.llm.chat = chat
+        self.assertEqual(agent.ask("again"), "next answer")
+        self.assertFalse(any(m.get("tool_calls") for m in self.server.requests[1]["messages"]))
+
+    def test_context_comes_from_the_server_and_tokens_from_its_count(self):
+        self.start([text("a"), text("b")])
+        self.server.prompt_tokens = 100
+        agent = Agent(self.llm, self.session)
+        agent.ask("hi")
+        self.assertIn("/upstream/m-a/props", self.server.paths)
+        self.assertEqual(self.llm.n_ctx(), 8192)
+        self.assertEqual(agent.chars_per_token, 6.0)               # big prompt / 100 tokens: capped
+        self.assertEqual(self.server.requests[0]["stream_options"], {"include_usage": True})
 
     def test_cancel_stops_before_the_next_tool(self):
         d = str(self.home / "cfgdir")

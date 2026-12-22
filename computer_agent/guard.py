@@ -50,8 +50,6 @@ class Guard:
         commands = cfg["commands"]
         self.safe = [Entry.parse(c) for c in commands.get("safe", [])]
         self.confirm_list = [Entry.parse(c) for c in commands.get("confirm", [])]
-
-        self.workdirs = [xpath(d) for d in cfg.get("coding", {}).get("workdirs", [])]
         self._confirm = confirm
 
     # --- paths ----------------------------------------------------------------
@@ -72,16 +70,6 @@ class Guard:
         download, a document. Its content is not the user's own config."""
         return not _under(rp, self.roots)
 
-    def workdir(self, p: str) -> Path:
-        """An allowed working directory for a coding job. May not exist yet."""
-        rp = xpath(p)
-        if not _under(rp, self.workdirs):
-            allowed = ", ".join(map(str, self.workdirs)) or "none configured"
-            raise Refused(f"{rp} is not under [coding].workdirs ({allowed})")
-        if rp.exists() and not rp.is_dir():
-            raise Refused(f"{rp} exists and is not a directory")
-        return rp
-
     # --- commands -------------------------------------------------------------
     def classify(self, argv: list[str]) -> str:
         """'safe' or 'confirm'; raises Refused for everything else. The whole
@@ -94,7 +82,7 @@ class Guard:
                 if not entry.starts(argv):
                     continue
                 try:
-                    entry.check(argv, lambda p: self.path(p, read=True))
+                    entry.check(argv, lambda p, write: self.path(p, read=not write))
                     return tier
                 except NoMatch as e:
                     near.append((entry.text, str(e)))

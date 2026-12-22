@@ -2,8 +2,8 @@
 llama.cpp's llama-server). Standard library only.
 
     chat      streamed chat completion, with tools
-    once      one call with a fresh context
-    embed     embeddings
+    look      one question about an image
+    n_ctx     the model's context size, as its server reports it
     models    names the server offers
     running   names loaded right now (llama-swap)
 """
@@ -18,6 +18,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from urllib.parse import quote
 
 
 class LLMError(Exception):
@@ -50,6 +51,7 @@ class Reply:
     content: str = ""
     calls: list[Call] = field(default_factory=list)
     thought: int = 0                # characters of hidden thinking the server sent
+    prompt_tokens: int = 0          # the request's size in tokens, as the server counted it (0: not sent)
 
     def message(self) -> dict:
         msg: dict = {"role": "assistant", "content": self.content}
@@ -66,6 +68,8 @@ class LLM:
         self.think = bool(llm.get("think", False))
         self.timeout = float(llm.get("timeout", 600))
         self.params = dict(llm.get("params", {}))
+        self.context = int(llm.get("context", 16384))      # when the server does not say
+        self._n_ctx: dict[str, int] = {}
 
     # --- transport ------------------------------------------------------------
     def _open(self, path: str, body: dict | None = None, timeout: float | None = None):
@@ -115,13 +119,16 @@ class LLM:
              think: bool | None = None, on_text: Callable[[str], None] | None = None, cancel=None) -> Reply:
         """Streamed completion. Text goes to on_text as it arrives; thinking
         text is counted, never shown and never kept."""
-        body = self._body(messages, tools, model, think) | {"stream": True}
+        body = self._body(messages, tools, model, think) | {"stream": True,
+                                                            "stream_options": {"include_usage": True}}
         reply = Reply()
         calls: dict[int, Call] = {}
         with self._open("/v1/chat/completions", body) as response:
             for event in self._events(response):
                 if "error" in event:
                     raise LLMError(str(event["error"])[:400])
+                if usage := event.get("usage"):
+                    reply.prompt_tokens = int(usage.get("prompt_tokens") or 0)
                 choices = event.get("choices") or [{}]
                 delta = choices[0].get("delta") or {}
                 reply.thought += len(delta.get("reasoning_content") or "")
@@ -142,13 +149,6 @@ class LLM:
             call.id = call.id or f"call_{n}"
         return reply
 
-    def once(self, system: str, user: str, model: str | None = None) -> str:
-        """One call with a fresh context: no tools, no history."""
-        body = self._body([{"role": "system", "content": system}, {"role": "user", "content": user}],
-                          None, model, False)
-        data = self._json("/v1/chat/completions", body)
-        return (data["choices"][0]["message"].get("content") or "").strip()
-
     def look(self, image, question: str, model: str | None = None) -> str:
         """Ask a vision model about an image file. Fails with LLMError when the
         model cannot take images."""
@@ -160,9 +160,23 @@ class LLM:
         return (data["choices"][0]["message"].get("content") or "").strip()
 
     # --- the rest -------------------------------------------------------------
-    def embed(self, texts: list[str], model: str) -> list[list[float]]:
-        data = self._json("/v1/embeddings", {"model": model, "input": texts})
-        return [item["embedding"] for item in sorted(data["data"], key=lambda d: d.get("index", 0))]
+    def n_ctx(self, model: str | None = None) -> int:
+        """Context size of `model`, asked once from its llama-server (through
+        llama-swap's /upstream/<model>/, which loads it if needed, or the
+        server itself); [llm].context when neither answers."""
+        model = model or self.model
+        if model not in self._n_ctx:
+            found = None
+            for path in (f"/upstream/{quote(model, safe='')}/props", "/props"):
+                try:
+                    props = self._json(path)
+                except (LLMError, ValueError):
+                    continue
+                found = (props.get("default_generation_settings") or {}).get("n_ctx") or props.get("n_ctx")
+                if found:
+                    break
+            self._n_ctx[model] = int(found or self.context)
+        return self._n_ctx[model]
 
     def models(self) -> list[str]:
         return sorted(m["id"] for m in self._json("/v1/models", timeout=10).get("data", []))

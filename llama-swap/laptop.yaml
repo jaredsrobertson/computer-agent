@@ -1,0 +1,15 @@
+# llama-swap on the laptop (RTX 4070 Laptop, 8 GB): one model server on
+# 127.0.0.1:9292 for computer-agent and the chat UIs (llama-swap's /ui, Open WebUI).
+# install.sh links ~/.config/llama-swap/config.yaml here on a machine with a battery.
+#
+# One model for everything: Qwen3.5-9B takes text, tool calls and images (-hf
+# also fetches its mmproj file), so screenshots and documents need no second
+# model and no swap. Its hybrid attention keeps the KV cache small: 32k context
+# with a q8_0 cache. No -ngl: llama.cpp fits the layers to the free VRAM itself.
+# ttl: unloaded 5 minutes after the last request, so the graphics card can sleep.
+healthCheckTimeout: 300
+
+models:
+  qwen3.5-9b:
+    cmd: llama-server --port ${PORT} -hf unsloth/Qwen3.5-9B-GGUF:Q4_K_M -c 32768 -ctk q8_0 -ctv q8_0 -fa on -np 1
+    ttl: 300

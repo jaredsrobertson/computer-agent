@@ -1,5 +1,4 @@
-"""MCP client against a small stdio server, and the notes index against the
-scripted embedding server."""
+"""MCP client against a small stdio server."""
 
 import os
 import sys
@@ -7,10 +6,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from support import FakeServer, make_cfg, make_session
+from support import make_cfg, make_session
 
-from computer_agent import embeddings, mcp, tools  # noqa: F401
-from computer_agent.llm import LLM
+from computer_agent import mcp, tools  # noqa: F401
 from computer_agent.registry import Turn, dispatch
 
 FAKE = str(Path(__file__).with_name("fake_mcp.py"))
@@ -91,60 +89,6 @@ class Mcp(Base):
         self.assertFalse([n for n in session.tools() if n.startswith("mcp_")])
         self.assertIn("srv", hub.errors)
         self.assertIn("read_file", session.tools())
-
-
-class Notes(Base):
-    def setUp(self):
-        super().setUp()
-        self.server = FakeServer()
-        self.addCleanup(self.server.close)
-        notes = self.home / "docs/notes"
-        notes.mkdir(parents=True)
-        (notes / "pets.md").write_text("The cat sleeps on the sofa.\n\nNothing else here.\n")
-        (notes / "walks.md").write_text("Walk the dog dog at six.\n")
-        (notes / "skip.bin").write_text("cat")
-        (notes / ".hidden.md").write_text("cat")
-        self.cfg = make_cfg(self.home, llm={"url": self.server.url},
-                            embeddings={"model": "emb", "index": str(self.home / "state/index.sqlite"),
-                                        "query_prefix": "Q: "},
-                            knowledge={"folders": [str(notes)], "auto_index_files": 5})
-        self.session, _ = make_session(self.cfg)
-        self.session.llm = LLM(self.cfg)
-
-    def test_search_indexes_changes_and_ranks_by_meaning(self):
-        out = dispatch(Turn(self.session), "search_notes", {"query": "where does the dog walk"})
-        first = out.split("\n\n")[0]
-        self.assertTrue(first.startswith(f"{self.home}/docs/notes/walks.md:1 (match "), out)
-        self.assertNotIn("skip.bin", out)
-        self.assertEqual(self.session.outside, ["search_notes"])
-        queries = [r["input"] for r in self.server.requests if r["input"][0].startswith("Q: ")]
-        self.assertEqual(queries, [["Q: where does the dog walk"]])
-
-    def test_only_changed_files_are_embedded_again_and_deleted_ones_dropped(self):
-        index = embeddings.Index(self.cfg, self.session.llm)
-        found = embeddings.files(self.cfg, [])
-        self.assertEqual([f.name for f in found], ["pets.md", "walks.md"])
-        self.assertEqual(index.update(index.stale(found)), 2)        # one passage per short file
-        self.assertEqual(index.stale(found), [])
-        pets = self.home / "docs/notes/pets.md"
-        pets.write_text("now about a cat only\n")
-        os.utime(pets, (1, 1))
-        self.assertEqual([f.name for f in index.stale(found)], ["pets.md"])
-        (self.home / "docs/notes/walks.md").unlink()
-        index.stale(embeddings.files(self.cfg, []))
-        srcs = {r[0] for r in index.db.execute("SELECT src FROM chunks")}
-        self.assertNotIn(str(self.home / "docs/notes/walks.md"), srcs)
-
-    def test_too_many_changes_ask_for_a_full_index(self):
-        for i in range(6):
-            (self.home / f"docs/notes/n{i}.md").write_text("x")
-        out = dispatch(Turn(self.session), "search_notes", {"query": "x"})
-        self.assertIn("agent --index", out)
-
-    def test_hidden_without_model_or_folders(self):
-        cfg = make_cfg(self.home)
-        session, _ = make_session(cfg)
-        self.assertNotIn("search_notes", session.tools())
 
 
 if __name__ == "__main__":
