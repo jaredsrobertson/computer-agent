@@ -1,13 +1,14 @@
 # computer-agent
 
 A local desktop agent. A model served by llama.cpp (through llama-swap) works
-through a small set of tools; what those tools may touch is decided in code,
-not by the model.
+through a small set of tools. It acts on the desktop and reads files; it
+changes no file and runs no command of the model's choosing. Text and voice
+get the same tools.
 
-Tools: files (paged read, search, edit), commands (whitelisted, or a full
-shell with a typed yes), desktop control, music, reminders, web search,
-documents and screen (the model itself reads images), python sandbox, saved
-notes, MCP servers. Voice in and out.
+Tools: files, read only (read text and PDFs in pages, list, find by name,
+search inside files and PDFs), desktop (volume, mute, brightness, power mode,
+lock), apps, web pages, panels, theme, music, reminders, web search, the
+screen (the model itself reads images), python sandbox, MCP servers.
 
 ## Install
 
@@ -26,41 +27,32 @@ session starts it; `--disable-voice` undoes it). Missing packages are listed
 
     agent --check
     agent                                  # REPL
-    agent "is quickshell running?"
+    agent "where is the lock timeout set?"
     agent --chat                           # plain chat, no tools
 
 ## Config
 
-Three TOML layers, later wins (tables merge; lists are replaced, except the
-deny lists under `[files]`, which add up):
+Three TOML layers, later wins (tables merge; lists are replaced, except
+`[files].deny`, which adds up):
 
 1. `computer_agent/defaults.toml`: every key, with comments
-2. `~/.config/computer-agent/config.toml`: the desktop (file roots, command
-   whitelist, apps, panels); lives with the dotfiles
+2. `~/.config/computer-agent/config.toml`: the desktop (readable folders,
+   apps, panels); lives with the dotfiles
 3. `~/.config/computer-agent/local.toml`: this machine (model name, MCP
    servers, voice devices). `agent --check` names keys this version does not use.
 
 ## Guardrails
 
-- **Paths** are resolved, symlinks included, then checked against
-  `[files].roots` (read and write), `read_roots` (read), `deny` and
-  `deny_write`. The agent's own config directory and code are never writable,
-  also not through a command (`WPATH` in a whitelist entry).
-- **Commands** run without a shell and only when the whole command fits a
-  whitelist entry: its fixed first words and, word by word, what the entry
-  lets follow (`systemctl --user status NAME`, `dotfiles diff [--stat] PATH...`).
-  An argument the entry does not provide for is refused. `safe` entries run,
-  `confirm` entries ask.
-- **Writes** show a diff, ask, and back up the old file first.
-- **Outside content**: after the conversation has read text the user did not
-  write (a download, later a web page), every tool that can send data off the
-  machine asks first and shows exactly what it would send. `/clear` resets it.
+- **Read only.** No tool writes a file or runs a command the model chooses.
+  Desktop actions call fixed commands from the config with checked values.
+- **Paths** are resolved, symlinks included, then must be under
+  `[files].roots` and match none of `[files].deny` (`.ssh`, `.env`, `*secret*`
+  … by default).
 - **MCP servers** start on their first call (tool lists are cached; `agent
-  --mcp` refreshes). Their results are outside content; a server is treated as
-  able to send data out unless its config says `outbound = false`, and asks
-  before every call unless `confirm = false`.
-- Every tool call is logged to `~/.local/state/computer-agent/actions.jsonl`
-  (private directory; rotated at 5 MB; the last 30 backups are kept).
+  --mcp` refreshes).
+- Every tool call is logged to `~/.local/state/computer-agent/actions.jsonl`:
+  tool, arguments, error if any, never the result (private directory,
+  rotated at 5 MB).
 
 ## Voice
 
@@ -72,10 +64,8 @@ openWakeWord is installed with `--no-deps`: its declared Linux dependency
 (tflite-runtime) has no Python 3.12 builds; it runs on onnxruntime instead.
 
 Wake word or `agent --ptt` (a keybind) starts a request; the reply is spoken.
-Approvals are a random two-digit code the agent says and you say back. File
-changes and `shell` need the keyboard and are refused by voice.
 When the short follow-up window after a reply passes in silence, the
-conversation ends: its history and outside-content mark are cleared.
+conversation ends and its history is cleared.
 
 ## Tests
 

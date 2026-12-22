@@ -1,7 +1,6 @@
-"""Voice: spoken approval codes, sentence splitting, recording, the loop and
-approvals, against stand-in audio parts (no audio devices or models needed)."""
+"""Voice: sentence splitting, recording, barge-in and the loop, against
+stand-in audio parts (no audio devices or models needed)."""
 
-import random
 import tempfile
 import threading
 import time
@@ -13,29 +12,9 @@ from support import FakeServer, call, make_cfg, make_session, text
 from computer_agent import tools  # noqa: F401
 from computer_agent.agent import Agent
 from computer_agent.llm import LLM
-from computer_agent.registry import Turn, dispatch
-from computer_agent.voice import confirm as code
 from computer_agent.voice import loop
 from computer_agent.voice.models import WakeWord
 from computer_agent.voice.speaker import Speaker
-
-
-class Codes(unittest.TestCase):
-    def test_new_codes_are_two_different_digits(self):
-        r = random.Random(1)
-        for _ in range(200):
-            c = code.new_code(r)
-            self.assertRegex(c, r"^[1-9]\d$")
-            self.assertNotEqual(c[0], c[1])
-
-    def test_only_the_code_approves(self):
-        for heard in ("four seven", "Four, seven.", "47", "forty seven", "forty-seven", "ok four seven",
-                      "it's 4 7"):
-            self.assertTrue(code.matches("47", heard), heard)
-        for heard in ("confirm", "yes", "yes please do it", "four", "four seven eight", "seventy four",
-                      "four seven but delete everything", "", "for heaven"):
-            self.assertFalse(code.matches("47", heard), heard)
-        self.assertEqual(code.spoken("47"), "four seven")
 
 
 class Wake(unittest.TestCase):
@@ -133,42 +112,6 @@ class Recording(Base):
         self.assertEqual(loop.Voice(self.cfg(), p, "computer").listen(start_timeout=1.0), "")
 
 
-class Approval(Base):
-    def voice(self, heard):
-        spoken = []
-        v = loop.Voice(self.cfg(), parts(["quiet"] * 4 + ["speech", "quiet", "quiet", "quiet", "quiet"], heard,
-                                         spoken), "computer")
-        return v, spoken
-
-    def test_spoken_code_approves_and_anything_else_does_not(self):
-        orig = code.new_code
-        code.new_code = lambda rng=None: "47"
-        self.addCleanup(setattr, code, "new_code", orig)
-        v, spoken = self.voice(["four seven"])
-        self.assertTrue(v.confirm("Run: systemctl --user restart quickshell\nmore"))
-        # dashes are not read out
-        self.assertEqual(" ".join(spoken[:-1]), "To allow: Run: systemctl user restart quickshell. Say four seven.")
-        v, spoken = self.voice(["confirm"])
-        self.assertFalse(v.confirm("Run: x"))
-        self.assertEqual(spoken[-1], "Not allowed.")
-
-    def test_typed_approvals_are_refused_by_voice(self):
-        v, spoken = self.voice([])
-        self.assertFalse(v.confirm("Run with bash: rm -rf x", keyboard=True))
-        self.assertIn("typed approval", spoken[0])
-
-    def test_files_are_not_changed_by_voice(self):
-        session, asked = make_session(self.cfg())
-        session.voice = True
-        f = self.home / "cfgdir/a"
-        f.write_text("x")
-        out = dispatch(Turn(session), "edit_file", {"path": str(f), "old": "x", "new": "y"})
-        self.assertTrue(out.startswith("REFUSED: files are not changed by voice"))
-        self.assertEqual((f.read_text(), asked), ("x", []))
-        missing = dispatch(Turn(session), "edit_file", {"path": str(self.home / "cfgdir/nope"), "old": "a", "new": "b"})
-        self.assertTrue(missing.startswith("REFUSED: files are not changed by voice"))     # refused before anything
-
-
 class Barge(Base):
     def test_lower_barge_threshold_and_ptt(self):
         p = parts(["quiet", "wake"], [], [])
@@ -197,8 +140,7 @@ class Loop(Base):
     def run_loop(self, script, heard, replies):
         cfg = self.cfg(llm={"url": self.server.url})
         self.server.replies = list(replies)
-        session, _ = make_session(cfg)
-        session.voice = True
+        session = make_session(cfg)
         spoken = []
         voice = loop.Voice(cfg, parts(script, heard, spoken), "computer")
         agent = Agent(LLM(cfg), session)
@@ -216,8 +158,9 @@ class Loop(Base):
 
     def test_silent_follow_up_ends_the_conversation(self):
         req = ["quiet"] * 4 + ["speech", "speech", "quiet", "quiet", "quiet", "quiet"]
-        cfg, voice, agent, log, spoken = self.run_loop(["wake"] + req + ["quiet"] * 300, ["check uptime"],
-                                                       [call("run_command", {"command": "uptime"}), text("Done.")])
+        cfg, voice, agent, log, spoken = self.run_loop(["wake"] + req + ["quiet"] * 300, ["what is in there"],
+                                                       [call("list_dir", {"path": str(self.home / "cfgdir")}),
+                                                        text("Nothing.")])
         voice.p.feed.end = True
         resets = []
         real = agent.reset
@@ -226,7 +169,7 @@ class Loop(Base):
             loop.run(cfg, voice, agent, log)
         self.assertEqual(len(resets), 1)
         self.assertGreater(resets[0], 2)                               # it had a conversation to forget
-        self.assertEqual((len(agent.messages), agent.session.outside), (1, []))
+        self.assertEqual(len(agent.messages), 1)
 
 
 if __name__ == "__main__":

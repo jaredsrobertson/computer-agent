@@ -1,7 +1,4 @@
-"""web_search: DuckDuckGo through the ddgs package (optional dependency).
-
-The query goes to a search service, not to a destination the model picks, so
-it is not counted as outbound. The results are outside content."""
+"""web_search: DuckDuckGo through the ddgs package (optional dependency)."""
 
 from __future__ import annotations
 

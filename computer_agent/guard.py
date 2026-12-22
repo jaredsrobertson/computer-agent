@@ -1,101 +1,49 @@
-"""Guard: which paths may be read or written, which commands may run, and who
-approves the rest. Enforced here, in code; the model cannot talk its way past.
+"""Guard: which paths the agent may read. Enforced here, in code; the model
+cannot talk its way past. The agent writes nothing and runs no commands of
+the model's choosing, so reading is all there is to guard.
 
-  paths     resolved (symlinks followed), then checked against the roots and
-            the deny lists
-  commands  must match a whitelist entry, arguments included; no shell
-  confirm   a function supplied by the front end (keyboard or voice)
+A path is resolved (symlinks followed), then must be under one of
+[files].roots and match none of [files].deny.
 """
 
 from __future__ import annotations
 
 import fnmatch
 import os
-import shlex
-from collections.abc import Callable
 from pathlib import Path
 
-from .config import CODE_DIR, CONFIG_DIR, HOME, xpath
-from .whitelist import Entry, NoMatch
-
-Confirm = Callable[..., bool]     # confirm(summary, keyboard=False) -> bool
+from .config import xpath
 
 
 class Refused(Exception):
-    """The guard or the user said no. The reason goes back to the model."""
+    """The guard said no. The reason goes back to the model."""
 
 
 def _under(path: Path, roots: list[Path]) -> bool:
     return any(path == root or root in path.parents for root in roots)
 
 
-def _matches(path: Path, patterns: list[str]) -> bool:
+def matches(path: Path, patterns: list[str]) -> bool:
     s = str(path)
     # "dir/*" also covers dir itself.
     return any(fnmatch.fnmatch(s, pat) or fnmatch.fnmatch(s, pat.removesuffix("/*")) for pat in patterns)
 
 
 class Guard:
-    def __init__(self, cfg: dict, confirm: Confirm, protected: list[Path] | None = None):
+    def __init__(self, cfg: dict):
         files = cfg["files"]
         self.roots = [xpath(r) for r in files["roots"]]
-        self.read_roots = [xpath(r) for r in files.get("read_roots", [])]
         self.deny = [os.path.expanduser(d) for d in files.get("deny", [])]
-        self.deny_write = [os.path.expanduser(d) for d in files.get("deny_write", [])]
-        # The agent's own settings and code: writing them would let one
-        # approved edit widen every later permission.
-        own = [CONFIG_DIR, CODE_DIR, HOME / ".local/bin/agent"]
-        self.protected = [p.resolve() for p in (protected if protected is not None else own)]
 
-        commands = cfg["commands"]
-        self.safe = [Entry.parse(c) for c in commands.get("safe", [])]
-        self.confirm_list = [Entry.parse(c) for c in commands.get("confirm", [])]
-        self._confirm = confirm
-
-    # --- paths ----------------------------------------------------------------
-    def path(self, p: str, read: bool = False) -> Path:
-        """The resolved path, if it may be read (read=True) or written."""
+    def path(self, p: str) -> Path:
+        """The resolved path, if it may be read."""
         rp = xpath(p)
-        if not _under(rp, self.roots + (self.read_roots if read else [])):
-            raise Refused(f"{rp} is outside the allowed roots" + ("" if read else " for writing"))
-        if _matches(rp, self.deny):
+        if not _under(rp, self.roots):
+            raise Refused(f"{rp} is outside the folders the agent may read")
+        if matches(rp, self.deny):
             raise Refused(f"{rp} is on the deny list")
-        if not read and (_under(rp, self.protected) or _matches(rp, self.deny_write)):
-            raise Refused(f"the agent is not allowed to change {rp}: protected by design, "
-                          "the user edits this file by hand")
         return rp
 
-    def outside(self, rp: Path) -> bool:
-        """True for a readable path that is not under a writable root: a
-        download, a document. Its content is not the user's own config."""
-        return not _under(rp, self.roots)
-
-    # --- commands -------------------------------------------------------------
-    def classify(self, argv: list[str]) -> str:
-        """'safe' or 'confirm'; raises Refused for everything else. The whole
-        command must fit an entry: its first words and every argument after."""
-        if not argv:
-            raise Refused("empty command")
-        near: list[tuple[str, str]] = []      # (entry, why not) for entries that start like argv
-        for tier, entries in (("confirm", self.confirm_list), ("safe", self.safe)):     # confirm wins
-            for entry in entries:
-                if not entry.starts(argv):
-                    continue
-                try:
-                    entry.check(argv, lambda p, write: self.path(p, read=not write))
-                    return tier
-                except NoMatch as e:
-                    near.append((entry.text, str(e)))
-        if near:
-            forms = "; ".join(f"`{text}`" for text, _ in near)
-            raise Refused(f"`{shlex.join(argv)}`: {near[0][1]}. Allowed forms: {forms}")
-        raise Refused(f"`{shlex.join(argv)}` is not whitelisted ([commands] in the config)")
-
-    # --- approval -------------------------------------------------------------
-    def ask(self, summary: str, keyboard: bool = False) -> bool:
-        """keyboard=True: only a typed yes counts (never a spoken one)."""
-        return self._confirm(summary, keyboard=keyboard)
-
-    def require(self, summary: str, keyboard: bool = False) -> None:
-        if not self.ask(summary, keyboard=keyboard):
-            raise Refused("user declined")
+    def allowed(self, p: Path) -> bool:
+        """For results found by walking a root: True unless denied."""
+        return not matches(p, self.deny)

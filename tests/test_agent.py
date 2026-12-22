@@ -17,13 +17,13 @@ class Base(unittest.TestCase):
         self.home = Path(self.tmp.name).resolve()
         self.addCleanup(self.tmp.cleanup)
 
-    def start(self, replies, answers=None, **over):
+    def start(self, replies, **over):
         self.server = FakeServer(replies)
         self.addCleanup(self.server.close)
         cfg = make_cfg(self.home, **over)
         cfg["llm"]["url"] = self.server.url
         self.llm = LLM(cfg)
-        self.session, self.asked = make_session(cfg, answers)
+        self.session = make_session(cfg)
         return cfg
 
 
@@ -202,11 +202,12 @@ class Loop(Base):
                                       "content": f"[{f}: 1 lines in total; showing 1-1]\n    1\tcolor = red"})
         self.assertEqual(second[-2]["tool_calls"][0]["function"]["name"], "read_file")
         names = [t["function"]["name"] for t in self.server.requests[0]["tools"]]
-        self.assertIn("run_command", names)
+        self.assertIn("find_files", names)
         self.assertNotIn("t_off", names)
         system = second[0]["content"]
-        self.assertIn("read_file before editing", system)
-        self.assertIn("Allowed: uptime; free -h; df -h", system)           # the whitelist is in the prompt
+        self.assertIn("Files are read only", system)
+        self.assertIn(f"Folders you can read: {self.home}/cfgdir, {self.home}/docs", system)
+        self.assertIn("never say an action is done", system)
 
     def test_refusal_reaches_model_and_front_end(self):
         self.start([call("read_file", {"path": "/etc/shadow"}), text("I may not read that.")])
@@ -280,13 +281,12 @@ class Loop(Base):
             agent.ask("three")
         self.assertEqual(agent.messages, before)
 
-    def test_clear_forgets_messages_and_outside_mark(self):
+    def test_reset_forgets_the_conversation(self):
         self.start([text("a")])
         agent = Agent(self.llm, self.session)
         agent.ask("hi")
-        self.session.taint("web")
         agent.reset()
-        self.assertEqual((len(agent.messages), self.session.outside), (1, []))
+        self.assertEqual(len(agent.messages), 1)
 
     def test_cancel_while_a_call_is_written_leaves_no_call_behind(self):
         d = str(self.home / "cfgdir")

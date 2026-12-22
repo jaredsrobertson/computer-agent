@@ -1,7 +1,7 @@
 """Command line.
 
     agent                       text REPL (works over SSH)
-    agent "restart quickshell"  one request, then exit
+    agent "volume to 40"        one request, then exit
     agent --chat ["…"]          plain chat, no tools
     agent --model NAME          any of the above with another model
     agent --models              models the server offers
@@ -37,24 +37,12 @@ REPL_HELP = """/model NAME  switch model        /models  list the server's model
 /clear       forget the conversation       Ctrl-D   quit"""
 
 
-# --- front end: approvals and progress -----------------------------------------
-def tty_confirm(summary: str, keyboard: bool = False) -> bool:
-    if not sys.stdin.isatty():
-        print(f"[refused, no terminal to confirm at] {summary.splitlines()[0]}", file=sys.stderr)
-        return False
-    print(f"\n\033[33m── confirm ──\033[0m\n{summary}")
-    try:
-        return input("Allow? [y/N] ").strip().lower() in ("y", "yes")
-    except EOFError:
-        return False
-
-
+# --- front end: progress --------------------------------------------------------
 def show_tool(name: str, args: dict, result: str | None = None) -> None:
     if result is not None:      # refusals and errors: show the reason, not only the call
         print(f"\033[31m  ↳ {result.splitlines()[0][:300]}\033[0m", file=sys.stderr)
         return
-    brief = args.get("command") or " ".join(
-        f"{k}={str(v)[:60]}" for k, v in args.items() if k not in ("content", "old", "new", "edits", "code"))
+    brief = " ".join(f"{k}={str(v)[:60]}" for k, v in args.items() if k != "code")
     print(f"\033[2m· {name} {brief}\033[0m", file=sys.stderr)
 
 
@@ -126,8 +114,6 @@ def list_mcp(cfg: dict) -> int:
         return 0
     failed = 0
     for name, spec in hub.specs.items():
-        flags = ", ".join(f for f, on in (("outbound", spec.get("outbound", True)),
-                                          ("confirm", spec.get("confirm", True))) if on) or "trusted"
         try:
             listed = hub.tool_list(name, refresh=True)
         except Exception as e:
@@ -135,7 +121,7 @@ def list_mcp(cfg: dict) -> int:
             failed += 1
             continue
         allow = set(spec.get("tools", []))
-        print(f"  ok   {name} ({flags}): {len(listed)} tools" + (f", {len(allow)} offered" if allow else ""))
+        print(f"  ok   {name}: {len(listed)} tools" + (f", {len(allow)} offered" if allow else ""))
         for t in listed:
             print(f"         {'+' if not allow or t['name'] in allow else '-'} {t['name']}")
         unknown = allow - {t["name"] for t in listed}
@@ -145,15 +131,13 @@ def list_mcp(cfg: dict) -> int:
     return 1 if failed else 0
 
 
-def run_voice(cfg: dict, session: Session, approve: dict, log: ActionLog, device) -> int:
+def run_voice(cfg: dict, session: Session, log: ActionLog, device) -> int:
     from .voice import loop
     try:
         voice = loop.build(cfg, device)
     except (ImportError, RuntimeError) as e:
         print(f"agent: voice: {e}", file=sys.stderr)
         return 1
-    session.voice = True
-    approve["fn"] = voice.confirm
     loop.start(voice)
     log.write(tool="session", args={"mode": "voice", "model": session.llm.model})
     try:
@@ -257,8 +241,7 @@ def main() -> int:
             return 2
 
         log = ActionLog(cfg)
-        approve = {"fn": tty_confirm}            # voice mode swaps in spoken approval
-        session = Session(cfg, Guard(cfg, lambda s, keyboard=False: approve["fn"](s, keyboard=keyboard)), log, llm)
+        session = Session(cfg, Guard(cfg), log, llm)
         hub = mcp.Hub(cfg)
         if hub.specs:
             session.providers.append(hub)
@@ -268,7 +251,7 @@ def main() -> int:
         if a.eval:
             return evals.run(Path(a.eval), llm, session)
         if a.voice:
-            return run_voice(cfg, session, approve, log, a.device)
+            return run_voice(cfg, session, log, a.device)
         log.write(tool="session", args={"mode": "chat" if a.chat else "text", "model": llm.model})
 
         def make_agent(chat: bool) -> Agent:

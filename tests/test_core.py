@@ -1,15 +1,19 @@
-"""Config layers, guard, registry and the file and command tools."""
+"""Config layers, guard, registry and the file tools."""
 
+import json
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from support import make_cfg, make_session
+from support import make_cfg, make_session, pdf
 
 from computer_agent import config, tools  # noqa: F401
 from computer_agent.guard import Refused
 from computer_agent.registry import Turn, dispatch, tool
+from computer_agent.tools import files
 
 
 class Base(unittest.TestCase):
@@ -18,10 +22,8 @@ class Base(unittest.TestCase):
         self.home = Path(self.tmp.name).resolve()
         self.addCleanup(self.tmp.cleanup)
 
-    def session(self, answers=None, protected=None, **over):
-        cfg = make_cfg(self.home, **over)
-        session, self.asked = make_session(cfg, answers, protected)
-        return session
+    def session(self, **over):
+        return make_session(make_cfg(self.home, **over))
 
 
 class ConfigLayers(Base):
@@ -36,24 +38,23 @@ class ConfigLayers(Base):
         self.assertEqual(cfg["files"]["roots"], ["~/x"])
         self.assertEqual(len(cfg["_layers"]), 3)
 
-    def test_deny_lists_add_up_across_layers(self):
+    def test_deny_adds_up_across_layers(self):
         d = self.home / "conf"
         d.mkdir()
-        (d / "config.toml").write_text('[files]\ndeny = ["~/a/*"]\ndeny_write = ["~/w/*"]\nroots = ["~/x"]\n')
+        (d / "config.toml").write_text('[files]\ndeny = ["~/a/*"]\nroots = ["~/x"]\n')
         (d / "local.toml").write_text('[files]\ndeny = ["~/b/*", "~/a/*"]\nroots = ["~/y"]\n')
-        files = config.load(d)["files"]
-        self.assertEqual(files["deny"][-2:], ["~/a/*", "~/b/*"])
-        self.assertIn("~/.ssh/*", files["deny"])                       # the defaults survive
-        self.assertEqual(files["deny_write"], ["~/w/*"])
-        self.assertEqual(files["roots"], ["~/y"])                      # ordinary lists are replaced
+        f = config.load(d)["files"]
+        self.assertEqual(f["deny"][-2:], ["~/a/*", "~/b/*"])
+        self.assertIn("~/.ssh/*", f["deny"])                           # the defaults survive
+        self.assertEqual(f["roots"], ["~/y"])                          # ordinary lists are replaced
 
     def test_unknown_keys_are_found(self):
         d = self.home / "conf"
         d.mkdir()
-        (d / "config.toml").write_text('[files]\ndeny_wite = []\n[apps]\nanything = "x"\n[desktop.calls]\nq = "r"\n')
-        (d / "local.toml").write_text('[llm]\nmodel = "m"\n[voice]\nwake = 1\n[nope]\nx = 1\n')
-        self.assertEqual(config.unknown_keys(d), {str(d / "config.toml"): ["files.deny_wite"],
-                                                  str(d / "local.toml"): ["voice.wake", "nope"]})
+        (d / "config.toml").write_text('[files]\ndeny_write = []\n[apps]\nanything = "x"\n[desktop.calls]\nq = "r"\n')
+        (d / "local.toml").write_text('[llm]\nmodel = "m"\n[voice]\nwake = 1\n[commands]\nsafe = []\n')
+        self.assertEqual(config.unknown_keys(d), {str(d / "config.toml"): ["files.deny_write"],
+                                                  str(d / "local.toml"): ["voice.wake", "commands"]})
 
     def test_defaults_alone_load(self):
         cfg = config.load(self.home / "missing")
@@ -66,133 +67,41 @@ class GuardPaths(Base):
         g = self.session().guard
         inside = self.home / "cfgdir/a.conf"
         self.assertEqual(g.path(str(inside)), inside)
-        g.path(str(self.home / "docs/x.txt"), read=True)
-        with self.assertRaises(Refused):
-            g.path(str(self.home / "docs/x.txt"))               # read root: no writing
-        with self.assertRaises(Refused):
-            g.path(str(self.home / "elsewhere"), read=True)
-        with self.assertRaises(Refused):
-            g.path(str(self.home / "cfgdir/../elsewhere/x"), read=True)
+        g.path(str(self.home / "docs/x.txt"))
+        for p in ("elsewhere", "cfgdir/../elsewhere/x"):
+            with self.assertRaises(Refused, msg=p):
+                g.path(str(self.home / p))
 
     def test_symlink_cannot_leave_the_roots(self):
         g = self.session().guard
         (self.home / "secret").write_text("s")
         os.symlink(self.home / "secret", self.home / "cfgdir/link")
         with self.assertRaises(Refused):
-            g.path(str(self.home / "cfgdir/link"), read=True)
+            g.path(str(self.home / "cfgdir/link"))
 
-    def test_deny_and_deny_write(self):
-        s = self.session(files={"deny": [f"{self.home}/cfgdir/private/*", "**/.env"],
-                                "deny_write": [f"{self.home}/cfgdir/units/*"]})
-        g = s.guard
-        for p in ("cfgdir/private/key", "cfgdir/private", "cfgdir/app/.env"):
+    def test_deny(self):
+        g = self.session(files={"deny": [f"{self.home}/cfgdir/private/*"]}).guard
+        for p in ("cfgdir/private/key", "cfgdir/private", "cfgdir/app/.env", "docs/my-secret-codes.txt",
+                  "docs/vault.kdbx"):
             with self.assertRaises(Refused, msg=p):
-                g.path(str(self.home / p), read=True)
-        g.path(str(self.home / "cfgdir/units/a.service"), read=True)
-        with self.assertRaises(Refused):
-            g.path(str(self.home / "cfgdir/units/a.service"))
-
-    def test_own_config_is_read_only(self):
-        own = self.home / "cfgdir/computer-agent"
-        own.mkdir(parents=True)
-        g = self.session(protected=[own]).guard
-        g.path(str(own / "config.toml"), read=True)
-        with self.assertRaises(Refused):
-            g.path(str(own / "config.toml"))
-        with self.assertRaises(Refused):
-            g.path(str(own / "new.toml"))
+                g.path(str(self.home / p))
+        self.assertFalse(g.allowed(self.home / "docs/.env"))
+        self.assertTrue(g.allowed(self.home / "docs/notes.txt"))
 
 
-
-class GuardCommands(Base):
-    def guard(self):
-        return self.session(commands={
-            "safe": ["uptime", "systemctl --user status NAME", "pacman -Q NAME?", "ls [-l] [-a] PATH",
-                     "git status", "git diff [--stat] [--cached] PATH...", "journalctl -u NAME [-n NUMBER] [-b]"],
-            "confirm": ["systemctl --user restart NAME", "git status --danger", "git add PATH PATH...",
-                        "git commit -m TEXT", "notify-send TEXT TEXT?"]}).guard
-
-    def test_tiers(self):
-        g = self.guard()
-        self.assertEqual(g.classify(["uptime"]), "safe")
-        self.assertEqual(g.classify(["systemctl", "--user", "status", "foo@1.service"]), "safe")
-        self.assertEqual(g.classify(["systemctl", "--user", "restart", "x"]), "confirm")
-        self.assertEqual(g.classify(["git", "status", "--danger"]), "confirm")     # confirm wins
-        self.assertEqual(g.classify(["pacman", "-Q"]), "safe")
-        self.assertEqual(g.classify(["pacman", "-Q", "hyprland"]), "safe")
-        self.assertEqual(g.classify(["journalctl", "-u", "sshd", "-b", "-n", "50"]), "safe")
-        self.assertEqual(g.classify(["git", "commit", "-m", "fix: a thing; with words"]), "confirm")
-        self.assertEqual(g.classify(["notify-send", "Title", "Body text"]), "confirm")
-        for argv in (["rm", "-rf", "/"], ["systemctl", "status", "x"], ["uptimes"], []):
-            with self.assertRaises(Refused, msg=argv):
-                g.classify(argv)
-
-    def test_wpath_must_be_writable(self):
-        cfgdir = self.home / "cfgdir"
-        g = self.session(files={"deny_write": [str(cfgdir / "units/*")]}, protected=[cfgdir / "own"],
-                         commands={"confirm": ["git restore WPATH WPATH...", "git show PATH"]}).guard
-        self.assertEqual(g.classify(["git", "restore", str(cfgdir / "a.conf")]), "confirm")
-        self.assertEqual(g.classify(["git", "show", str(cfgdir / "units/x.service")]), "confirm")   # reading is fine
-        for path in (cfgdir / "units/x.service", cfgdir / "own/config.toml", self.home / "docs/f"):
-            with self.assertRaises(Refused, msg=path):
-                g.classify(["git", "restore", str(path)])
-
-    def test_nothing_may_follow_unless_the_entry_says_so(self):
-        g = self.guard()
-        cfgdir = str(self.home / "cfgdir")
-        for argv in (
-            ["uptime", "-p"], ["uptime", "x"],                              # exact entry
-            ["systemctl", "--user", "status"],                              # name missing
-            ["systemctl", "--user", "status", "a", "b"],                    # one name only
-            ["systemctl", "--user", "status", "-H", "otherhost"],           # flag not listed
-            ["systemctl", "--user", "status", "a/../b"],                    # not a name
-            ["pacman", "-Q", "a", "b"],
-            ["journalctl", "-u", "sshd", "-n", "x"], ["journalctl", "-u", "sshd", "-n"],
-            ["journalctl", "-u", "sshd", "-f"], ["journalctl", "-u", "sshd", "--output=/tmp/x"],
-            ["git", "diff", "--no-index", "/dev/null", cfgdir],             # the flag that read any file
-            ["git", "diff", "--stat", "--stat", cfgdir],                    # a flag once
-            ["git", "commit", "-m", "--amend"], ["git", "commit", "-m", "x", "extra"],
-            ["git", "add"],                                                 # at least one path
-            ["notify-send", "a", "b", "c"],
-        ):
-            with self.assertRaises(Refused, msg=argv):
-                g.classify(argv)
-        with self.assertRaisesRegex(Refused, "Allowed forms: `git diff"):
-            g.classify(["git", "diff", "--no-index", "x"])
-
-    def test_path_arguments_stay_in_the_roots(self):
-        g = self.guard()
-        cfgdir, docs = str(self.home / "cfgdir"), str(self.home / "docs")
-        self.assertEqual(g.classify(["ls", "-l", "-a", cfgdir]), "safe")
-        self.assertEqual(g.classify(["ls", docs]), "safe")
-        self.assertEqual(g.classify(["git", "diff", "--stat", cfgdir, docs]), "safe")
-        self.assertEqual(g.classify(["git", "diff"]), "safe")
-        self.assertEqual(g.classify(["git", "add", cfgdir, docs]), "confirm")
-        for argv in (["ls"], ["ls", "-l"], ["ls", str(self.home)], ["ls", cfgdir, "/etc"],
-                     ["git", "diff", "/dev/null", str(self.home / ".ssh/id_ed25519")],
-                     ["git", "add", cfgdir, "/etc/passwd"]):
-            with self.assertRaises(Refused, msg=argv):
-                g.classify(argv)
-
-    def test_bad_entries_are_reported_at_start(self):
-        for entry in ("NAME", "git [oops]", "git NAME fixed", "git [--flag"):
-            with self.assertRaises(ValueError, msg=entry):
-                self.session(commands={"safe": [entry]})
-
-
-@tool("t_fetch", "test: reads outside content", {"q": {"type": "string"}}, ("q",))
-def _fetch(turn, q):
-    return f"page about {q}"
-
-
-@tool("t_send", "test: sends data out", {"url": {"type": "string"}}, ("url",), outbound=True, trusted=True)
-def _send(turn, url):
-    return f"sent {url}"
+@tool("t_echo", "test", {"q": {"type": "string"}}, ("q",))
+def _echo(turn, q):
+    return f"echo {q}"
 
 
 @tool("t_boom", "test: fails")
 def _boom(turn):
     raise RuntimeError("broke")
+
+
+@tool("t_refuse", "test: refused")
+def _refuse(turn):
+    raise Refused("not allowed")
 
 
 @tool("t_off", "test: switched off", when=lambda cfg: False)
@@ -203,56 +112,28 @@ def _off(turn):
 class Dispatch(Base):
     def test_argument_checks_and_errors(self):
         turn = Turn(self.session())
-        self.assertEqual(dispatch(turn, "t_fetch", {}), "bad arguments: missing q")
-        self.assertIn("unknown x", dispatch(turn, "t_fetch", {"q": "a", "x": 1}))
-        self.assertEqual(dispatch(turn, "t_fetch", None), "bad arguments: not valid JSON")
+        self.assertEqual(dispatch(turn, "t_echo", {}), "bad arguments: missing q")
+        self.assertIn("unknown x", dispatch(turn, "t_echo", {"q": "a", "x": 1}))
+        self.assertEqual(dispatch(turn, "t_echo", None), "bad arguments: not valid JSON")
         self.assertEqual(dispatch(turn, "nope", {}), "unknown tool nope")
         self.assertEqual(dispatch(turn, "t_off", {}), "unknown tool t_off")
         self.assertEqual(dispatch(turn, "t_boom", {}), "ERROR: RuntimeError: broke")
+        self.assertEqual(dispatch(turn, "t_refuse", {}), "REFUSED: not allowed")
 
-    def test_outbound_is_free_until_outside_content_was_read(self):
-        s = self.session(answers=[False, True])
-        self.assertEqual(dispatch(Turn(s), "t_send", {"url": "http://a"}), "sent http://a")
-        self.assertEqual(self.asked, [])
-        dispatch(Turn(s), "t_fetch", {"q": "x"})
-        self.assertEqual(s.outside, ["t_fetch"])
-        # a later request in the same conversation is still marked
-        self.assertEqual(dispatch(Turn(s), "t_send", {"url": "http://b/?d=secret"}), "REFUSED: user declined")
-        self.assertIn("http://b/?d=secret", self.asked[0])
-        self.assertIn("t_fetch", self.asked[0])
-        self.assertEqual(dispatch(Turn(s), "t_send", {"url": "http://c"}), "sent http://c")
-        s.clear()
-        dispatch(Turn(s), "t_send", {"url": "http://d"})
-        self.assertEqual(len(self.asked), 2)
-
-    def test_results_mark_the_conversation_unless_trusted(self):
-        s = self.session(commands={"safe": ["echo TEXT"]})
-        dispatch(Turn(s), "t_send", {"url": "u"})                      # trusted tool
-        dispatch(Turn(s), "t_boom", {})                                # failed: nothing was read
-        dispatch(Turn(s), "run_command", {"command": "rm x"})          # refused
-        self.assertEqual(s.outside, [])
-        dispatch(Turn(s), "run_command", {"command": "echo hi"})       # another program's output
-        self.assertEqual(s.outside, ["run_command"])
-
-    def test_every_call_is_logged(self):
+    def test_log_keeps_calls_and_errors_but_no_results(self):
         s = self.session()
+        dispatch(Turn(s), "t_echo", {"q": "private text"})
         dispatch(Turn(s), "t_boom", {})
-        self.assertIn('"tool": "t_boom"', (self.home / "state/actions.jsonl").read_text())
+        log = s.log.path.read_text().splitlines()
+        rows = [json.loads(r) for r in log]
+        self.assertEqual([(r["tool"], r["status"]) for r in rows], [("t_echo", "ok"), ("t_boom", "error")])
+        self.assertNotIn("echo private text", s.log.path.read_text())          # the result is not kept
+        self.assertEqual(rows[1]["error"], "ERROR: RuntimeError: broke")
+        self.assertEqual(oct(s.log.dir.stat().st_mode & 0o777), "0o700")
 
 
-class FileTools(Base):
-    def test_own_files_are_trusted_and_downloads_are_not(self):
-        s = self.session()
-        (self.home / "cfgdir/own.conf").write_text("mine")
-        (self.home / "docs/download.txt").write_text("theirs")
-        self.assertTrue(dispatch(Turn(s), "read_file", {"path": str(self.home / "cfgdir/own.conf")}).endswith("\tmine"))
-        dispatch(Turn(s), "list_dir", {"path": str(self.home / "cfgdir")})
-        dispatch(Turn(s), "search", {"text": "mine"})
-        self.assertEqual(s.outside, [])
-        dispatch(Turn(s), "read_file", {"path": str(self.home / "docs/download.txt")})
-        self.assertEqual(s.outside, ["read_file"])
-
-    def test_read_in_pages_with_line_numbers_and_total(self):
+class ReadFile(Base):
+    def test_pages_with_line_numbers_and_total(self):
         s = self.session()
         f = self.home / "cfgdir/long.txt"
         f.write_text("".join(f"line {i}\n" for i in range(1, 601)))
@@ -266,98 +147,100 @@ class FileTools(Base):
                          "   10\tline 10\n   11\tline 11")
         self.assertIn("past the end", dispatch(Turn(s), "read_file", {"path": str(f), "offset": 900}))
         short = self.home / "cfgdir/short.txt"
-        short.write_text("a\nb\n")                                # a short file still says how long it is
+        short.write_text("a\nb\n")
         self.assertEqual(dispatch(Turn(s), "read_file", {"path": str(short)}),
                          f"[{short}: 2 lines in total; showing 1-2]\n    1\ta\n    2\tb")
 
-    def test_edit_accepts_snippets_copied_with_line_numbers(self):
+    @unittest.skipUnless(shutil.which("pdftotext"), "needs pdftotext")
+    def test_pdf_is_read_as_text(self):
         s = self.session()
-        f = self.home / "cfgdir/a"
-        f.write_text("one\ntwo\nthree\n")
-        out = dispatch(Turn(s), "edit_file", {"path": str(f), "old": "    2\ttwo\n    3\tthree",
-                                              "new": "    2\t2\n    3\t3"})
-        self.assertIn("written", out)
-        self.assertEqual(f.read_text(), "one\n2\n3\n")
+        f = self.home / "docs/garden.pdf"
+        f.write_bytes(pdf("organic gardening with compost"))
+        out = dispatch(Turn(s), "read_file", {"path": str(f)})
+        self.assertTrue(out.startswith(f"[{f}: "), out)
+        self.assertIn("organic gardening with compost", out)
 
-    def test_search(self):
+    def test_binary_folder_and_outside(self):
+        s = self.session()
+        (self.home / "docs/b.bin").write_bytes(b"\0\1\2")
+        self.assertIn("not a text file or PDF", dispatch(Turn(s), "read_file", {"path": str(self.home / "docs/b.bin")}))
+        self.assertIn("use list_dir", dispatch(Turn(s), "read_file", {"path": str(self.home / "docs")}))
+        self.assertTrue(dispatch(Turn(s), "read_file", {"path": "/etc/hostname"}).startswith("REFUSED"))
+
+    def test_nothing_can_write(self):
+        names = set(self.session().tools())
+        self.assertFalse(names & {"edit_file", "write_file", "run_command", "shell", "memory"})
+
+
+class ListAndFind(Base):
+    def setUp(self):
+        super().setUp()
+        self.s = self.session()
+        for rel, age in (("docs/Lease 2026.pdf", 30), ("docs/taxes/lease-old.pdf", 400), ("docs/.env", 1),
+                         ("cfgdir/hypr/keybinds.lua", 5), ("docs/.git/lease.pdf", 1)):
+            p = self.home / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("x")
+            t = p.stat().st_mtime - age * 86400
+            os.utime(p, (t, t))
+
+    def test_list_dir_hides_denied_files(self):
+        out = dispatch(Turn(self.s), "list_dir", {"path": str(self.home / "docs")})
+        self.assertNotIn(".env", out)
+        self.assertIn("Lease 2026.pdf", out)
+
+    def test_find_by_words_newest_first_and_by_pattern(self):
+        out = dispatch(Turn(self.s), "find_files", {"name": "lease"}).splitlines()
+        self.assertEqual([ln.split("  (")[0] for ln in out],
+                         [f"{self.home}/docs/Lease 2026.pdf", f"{self.home}/docs/taxes/lease-old.pdf"])   # no .git
+        self.assertIn("KB, ", out[0])
+        both = dispatch(Turn(self.s), "find_files", {"name": "lease 2026"})
+        self.assertEqual(both.count("\n"), 0)
+        self.assertIn("keybinds.lua", dispatch(Turn(self.s), "find_files", {"name": "*.lua"}))
+        narrowed = dispatch(Turn(self.s), "find_files", {"name": "lease", "path": str(self.home / "docs/taxes")})
+        self.assertNotIn("2026", narrowed)
+        self.assertIn("no file name matches", dispatch(Turn(self.s), "find_files", {"name": "gardening"}))
+        self.assertNotIn(".env", dispatch(Turn(self.s), "find_files", {"name": "env"}))
+        self.assertTrue(dispatch(Turn(self.s), "find_files", {"name": "x", "path": "/etc"}).startswith("REFUSED"))
+
+
+class Search(Base):
+    def test_text_any_word_per_file_limit_and_deny(self):
         s = self.session(files={"deny": [f"{self.home}/cfgdir/secret/*"]})
         (self.home / "cfgdir/secret").mkdir()
         (self.home / "cfgdir/a.lua").write_text("x = 1\nbind(SUPER + G, toggle)\n")
         (self.home / "cfgdir/secret/k").write_text("SUPER token\n")
-        (self.home / "docs/n.txt").write_text("super in a download\n")
+        (self.home / "docs/n.txt").write_text("compost heap\n" + "garden\n" * 10)
         self.assertEqual(dispatch(Turn(s), "search", {"text": "SUPER"}),
                          f"{self.home}/cfgdir/a.lua:2:bind(SUPER + G, toggle)")
+        out = dispatch(Turn(s), "search", {"text": "organic|compost|garden"}).splitlines()
+        self.assertEqual(len(out), files.PER_FILE)                         # one file cannot fill the list
+        self.assertEqual(out[0], f"{self.home}/docs/n.txt:1:compost heap")
         turn = Turn(s)
-        self.assertIn("covers every root", dispatch(turn, "search", {"text": "nothing-like-this"}))
+        self.assertIn("covers every folder", dispatch(turn, "search", {"text": "nothing-like-this"}))
         again = dispatch(turn, "search", {"text": "Nothing-Like-This", "path": str(self.home / "cfgdir")})
         self.assertIn("stop searching", again)
-        out = dispatch(Turn(s), "search", {"text": "super", "path": str(self.home / "docs")})
-        self.assertEqual(out, f"{self.home}/docs/n.txt:1:super in a download")
-        self.assertEqual(s.outside, ["search"])                    # hits from a download are outside content
         self.assertTrue(dispatch(Turn(s), "search", {"text": "x", "path": "/etc"}).startswith("REFUSED"))
 
-    def test_edit_shows_diff_backs_up_and_keeps_mode(self):
+    def test_rga_is_used_for_pdfs_when_installed(self):
+        found = {"rga": "/usr/bin/rga", "rg": "/usr/bin/rg"}
+        with mock.patch.object(files.shutil, "which", found.get):
+            argv = files._search_argv(["garden", "compost"], [Path("/d")])
+        self.assertEqual(argv[:2], ["rga", "--rga-adapters=poppler"])
+        self.assertEqual(argv[-6:], ["-e", "garden", "-e", "compost", "--", "/d"])
+        with mock.patch.object(files.shutil, "which", {"rg": "/usr/bin/rg"}.get):
+            self.assertEqual(files._search_argv(["a"], [Path("/d")])[0], "rg")
+        with mock.patch.object(files.shutil, "which", {}.get):
+            self.assertEqual(files._search_argv(["a"], [Path("/d")])[0], "grep")
+
+    @unittest.skipUnless(shutil.which("rga") and shutil.which("pdftotext"), "needs ripgrep-all")
+    def test_pdf_content_with_rga(self):
         s = self.session()
-        f = self.home / "cfgdir/a.sh"
-        f.write_text("one\ntwo\n")
-        f.chmod(0o755)
-        out = dispatch(Turn(s), "edit_file", {"path": str(f), "old": "two", "new": "2"})
-        self.assertIn("written", out)
-        self.assertEqual(f.read_text(), "one\n2\n")
-        self.assertEqual(f.stat().st_mode & 0o777, 0o755)
-        self.assertIn("-two\n+2\n", self.asked[0])
-        self.assertEqual(len(list((self.home / "state/backups").rglob("a.sh"))), 1)
-
-    def test_several_edits_are_one_approval_and_all_or_nothing(self):
-        s = self.session()
-        f = self.home / "cfgdir/a"
-        f.write_text("alpha\nbeta\ngamma\n")
-        out = dispatch(Turn(s), "edit_file", {"path": str(f), "edits": [{"old": "alpha", "new": "A"},
-                                                                         {"old": "gamma", "new": "C"}]})
-        self.assertIn("written", out)
-        self.assertEqual((f.read_text(), len(self.asked)), ("A\nbeta\nC\n", 1))
-        out = dispatch(Turn(s), "edit_file", {"path": str(f), "edits": [{"old": "beta", "new": "B"},
-                                                                         {"old": "missing", "new": "x"}]})
-        self.assertIn("found 0 times", out)
-        self.assertEqual((f.read_text(), len(self.asked)), ("A\nbeta\nC\n", 1))
-        self.assertTrue(dispatch(Turn(s), "edit_file", {"path": str(f)}).startswith("ERROR"))
-
-    def test_diff_is_readable_without_a_final_newline(self):
-        s = self.session()
-        f = self.home / "cfgdir/a"
-        f.write_text("hello")
-        dispatch(Turn(s), "write_file", {"path": str(f), "content": "goodbye"})
-        self.assertIn("-hello\n\\ No newline at end of file\n+goodbye\n", self.asked[0])
-        self.assertIn(f"--- a{f}\n", self.asked[0])
-
-    def test_declined_write_changes_nothing(self):
-        s = self.session(answers=[False])
-        f = self.home / "cfgdir/a"
-        f.write_text("x")
-        out = dispatch(Turn(s), "write_file", {"path": str(f), "content": "y"})
-        self.assertEqual((out, f.read_text()), ("REFUSED: user declined", "x"))
-
-    def test_edit_needs_one_match_and_writes_stay_in_roots(self):
-        s = self.session()
-        f = self.home / "cfgdir/a"
-        f.write_text("x x")
-        self.assertIn("found 2 times", dispatch(Turn(s), "edit_file", {"path": str(f), "old": "x", "new": "y"}))
-        out = dispatch(Turn(s), "write_file", {"path": str(self.home / "docs/n"), "content": "y"})
-        self.assertTrue(out.startswith("REFUSED"))
-        self.assertEqual(self.asked, [])
-
-
-class CommandTool(Base):
-    def test_safe_confirm_refused_and_alias(self):
-        s = self.session(answers=[True, False], commands={
-            "safe": ["echo hi TEXT...", "say TEXT"], "confirm": ["echo risky"], "aliases": {"say": "echo said"}})
-        self.assertEqual(dispatch(Turn(s), "run_command", {"command": "echo hi there"}), "exit 0\nhi there")
-        self.assertEqual(dispatch(Turn(s), "run_command", {"command": "say more"}), "exit 0\nsaid more")
-        self.assertEqual(self.asked, [])
-        self.assertEqual(dispatch(Turn(s), "run_command", {"command": "echo risky"}), "exit 0\nrisky")
-        self.assertEqual(dispatch(Turn(s), "run_command", {"command": "echo risky"}), "REFUSED: user declined")
-        self.assertTrue(dispatch(Turn(s), "run_command", {"command": "echo $HOME; id"}).startswith("REFUSED"))
-        self.assertEqual(dispatch(Turn(s), "run_command", {"command": "echo hi $HOME"}), "exit 0\nhi $HOME")
+        (self.home / "docs/book.pdf").write_bytes(pdf("organic gardening with compost"))
+        (self.home / "docs/other.pdf").write_bytes(pdf("tax return 2025"))
+        out = dispatch(Turn(s), "search", {"text": "organic|garden"})
+        self.assertIn(f"{self.home}/docs/book.pdf:", out)
+        self.assertNotIn("other.pdf", out)
 
 
 if __name__ == "__main__":

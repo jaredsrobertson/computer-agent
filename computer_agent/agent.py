@@ -73,10 +73,8 @@ class Agent:
         return {"role": "system", "content": text}
 
     def reset(self) -> None:
-        """Forget the conversation, and with it what it has read."""
+        """Forget the conversation."""
         self.messages = [self._system()]
-        if self.session is not None:
-            self.session.clear()
 
     def ask(self, text: str, on_tool: Callable | None = None, on_text: Callable[[str], None] | None = None) -> str:
         """One request. Reply text streams to on_text(piece); returns the reply.

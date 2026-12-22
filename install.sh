@@ -14,7 +14,7 @@
 #                desktop session starts it when this machine opts in with
 #                --enable-voice, which writes ~/.local/state/computer-agent/voice-autostart)
 #   Open WebUI   its own venv in ~/.local/share/open-webui (large: pulls torch)
-#   migration    notes and voice models from the old agent, if present
+#   migration    voice models from the old agent, if present
 #
 # Packages are not installed: missing ones are listed (packages.txt).
 # The old agent is never deleted here: a removal list is printed at the end.
@@ -165,10 +165,6 @@ fi
 
 # --- migration from the old agent ----------------------------------------------------------------
 section "Old agent"
-old_notes="$STATE/agent/memory.md" new_notes="$STATE/computer-agent/memory.md"
-if [[ -s "$old_notes" && ! -e "$new_notes" ]]; then
-    mkdir -p "$(dirname "$new_notes")" && cp "$old_notes" "$new_notes" && say "notes copied to $new_notes"
-fi
 if [[ -d "$OLD_DATA" ]]; then
     for d in wakewords kokoro whisper; do
         [[ -d "$OLD_DATA/$d" && ! -e "$VOICE_DIR/$d" ]] && mkdir -p "$VOICE_DIR" \
@@ -176,9 +172,11 @@ if [[ -d "$OLD_DATA" ]]; then
     done
 fi
 old=()
-# index.sqlite: the notes search index (notes search was removed)
+# Left by earlier versions of this agent: the notes search index, saved notes,
+# file backups (the agent no longer writes files or keeps notes).
 for p in "$OLD_DATA" "$CONF/agent" "$STATE/agent" "$HOME/.local/bin/uv" "$HOME/.local/bin/uvx" \
-         "$STATE/computer-agent/index.sqlite"; do
+         "$STATE/computer-agent/index.sqlite" "$STATE/computer-agent/memory.md" \
+         "$STATE/computer-agent/backups"; do
     [[ -e "$p" ]] && old+=("$p")
 done
 pkgs=()

@@ -1,4 +1,4 @@
-"""Desktop, music, timer, remote and shell tools against stand-in programs."""
+"""Desktop, music and timer tools against stand-in programs."""
 
 import os
 import stat
@@ -14,9 +14,6 @@ from computer_agent.registry import Turn, dispatch
 DESKTOP = {
     "web": {"browser": "env X=1 zen"},
     "apps": {"terminal": "kitty", "Files": "dolphin"},
-    "shell": {"enabled": True},
-    "commands": {"safe": ["uptime", "dotfiles status"], "confirm": ["theme-switch NAME"],
-                 "aliases": {"dotfiles": "git --git-dir=.dotfiles --work-tree=."}},
     "desktop": {
         "ipc": "quickshell ipc call shell", "overview": "quickshell ipc -c overview call overview toggle",
         "close_panels": ["closeMenu", "closeMusic"],
@@ -33,13 +30,11 @@ name=$(basename "$0")
 printf '%s\\n' "$name $*" >> "$STUB_LOG"
 case "$name $*" in
   "hyprctl dispatch"*) echo ok ;;
-  "hyprctl clients -j") echo '[{"workspace":{"id":2,"name":"2"},"class":"kitty","title":"sh","focusHistoryID":0}]' ;;
   *musicStatus*) echo "playing Song - Artist" ;;
   "uwsm "*) exit 1 ;;
   "wpctl get-volume"*) echo "Volume: 0.40 [MUTED]" ;;
   "power.sh status") echo "mode=max"; echo "gaming=1" ;;
   "systemctl --user list-units"*) echo "agent-timer-00000042.timer loaded active waiting Fri 10:00 tea" ;;
-  "ssh "*) echo remote-ok ;;
   "fails "*) echo nope >&2; exit 3 ;;
 esac
 """
@@ -53,8 +48,8 @@ class Base(unittest.TestCase):
         bin_dir = self.home / "bin"
         bin_dir.mkdir()
         self.log = self.home / "calls.log"
-        for name in ("hyprctl", "quickshell", "uwsm", "wpctl", "systemctl", "systemd-run", "loginctl", "ssh",
-                     "bright.sh", "power.sh", "look.sh", "fails"):
+        for name in ("hyprctl", "quickshell", "uwsm", "wpctl", "systemctl", "systemd-run", "loginctl",
+                     "bright.sh", "power.sh", "fails"):
             f = bin_dir / name
             f.write_text(STUB)
             f.chmod(f.stat().st_mode | stat.S_IXUSR)
@@ -69,14 +64,11 @@ class Base(unittest.TestCase):
             (self.home / f"themes/{t}.json").write_text("{}")
         over = {k: dict(v) for k, v in DESKTOP.items()}
         over["desktop"] = {**DESKTOP["desktop"], "themes": str(self.home / "themes"), "scripts": {
-            "brightness": f"{bin_dir}/bright.sh set", "power_mode": f"{bin_dir}/power.sh",
-            "transparency": f"{bin_dir}/look.sh"}}
+            "brightness": f"{bin_dir}/bright.sh set", "power_mode": f"{bin_dir}/power.sh"}}
         self.cfg = make_cfg(self.home, **over)
 
-    def go(self, tool_name, /, answers=None, voice=False, **args):
-        session, self.asked = make_session(self.cfg, answers)
-        session.voice = voice
-        self.turn = Turn(session)
+    def go(self, tool_name, /, **args):
+        self.turn = Turn(make_session(self.cfg))
         return dispatch(self.turn, tool_name, args)
 
     def calls(self):
@@ -116,32 +108,17 @@ class Desktop(Base):
                                         "quickshell ipc call shell cycleTheme"])
 
     def test_desktop_actions(self):
-        self.assertEqual(self.go("desktop", action="workspace", value="3"), "on workspace 3")
-        self.assertTrue(self.go("desktop", action="workspace", value="99").startswith("REFUSED"))
-        self.assertTrue(self.go("desktop", action="workspace", value="1 }) os.exit(").startswith("REFUSED"))
         self.assertEqual(self.go("desktop", action="volume", value="40%"), "volume 40%")
+        self.assertTrue(self.go("desktop", action="volume", value="140").startswith("REFUSED"))
         self.assertEqual(self.go("desktop", action="mute"), "output is now muted")
         self.assertEqual(self.go("desktop", action="brightness", value="70"), "brightness 70%")
-        self.assertEqual(self.go("desktop", action="windows"), "* ws 2: kitty - sh")
         self.assertEqual(self.go("desktop", action="lock"), "locked")
-        self.assertIn("hyprctl dispatch hl.dsp.focus({ workspace = 3 })", self.calls())
-        self.assertIn("wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 0.40", self.calls())
-        self.assertIn("bright.sh set 70", self.calls())
-        # not configured on this desktop
-        self.assertIn("not set up", self.go("desktop", action="screen_off"))
-
-    def test_transparency_scope_is_the_action_not_a_word_in_the_value(self):
-        self.assertEqual(self.go("desktop", action="transparency", value="glass"), "all windows are now glass")
-        self.assertEqual(self.go("desktop", action="window_transparency", value="Solid"),
-                         "the focused window is now solid")
-        self.assertEqual(self.go("desktop", action="window_transparency", value="opaque"),
-                         "the focused window is now solid")
-        self.assertEqual(self.go("desktop", action="window_transparency", value="reset"),
-                         "the focused window follows the other windows again")
-        self.assertTrue(self.go("desktop", action="transparency", value="auto").startswith("REFUSED"))
-        self.assertEqual(self.calls(), ["look.sh global glass", "look.sh window solid", "look.sh window solid",
-                                        "look.sh window auto"])
-        self.assertTrue(self.go("desktop", action="transparency", value="shiny").startswith("REFUSED"))
+        self.assertEqual(self.calls(), ["wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 0.40",
+                                        "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
+                                        "wpctl get-volume @DEFAULT_AUDIO_SINK@", "bright.sh set 70",
+                                        "loginctl lock-session"])
+        for gone in ("workspace", "windows", "transparency", "screen_off"):
+            self.assertTrue(self.go("desktop", action=gone).startswith("ERROR: unknown action"), gone)
 
     def test_power_mode_and_gaming_reply(self):
         self.assertEqual(self.go("desktop", action="power_mode", value="Performance"),
@@ -182,26 +159,11 @@ class Desktop(Base):
         self.assertTrue(self.go("timer", action="cancel", id="x; rm").startswith("ERROR"))
 
 
-class Commands(Base):
-    def test_shell_needs_a_typed_yes_and_is_off_in_voice(self):
-        self.assertEqual(self.go("shell", command="echo a | tr a b"), "exit 0\nb")
-        self.assertIn("echo a | tr a b", self.asked[0])
-        self.assertEqual(self.go("shell", answers=[False], command="echo x"), "REFUSED: user declined")
-        self.assertIn("voice mode", self.go("shell", voice=True, command="echo x"))
-
+class Offered(Base):
     def test_tools_without_config_are_not_offered(self):
-        session, _ = make_session(make_cfg(self.home))
-        names = set(session.tools())
-        self.assertFalse({"open_url", "launch_app", "ui", "theme", "music", "shell"} & names)
-        self.assertTrue({"desktop", "timer", "run_command", "read_file"} <= names)
-
-    def test_open_url_asks_after_outside_content(self):
-        session, asked = make_session(self.cfg, answers=[False])
-        session.taint("web_search")
-        self.assertEqual(dispatch(Turn(session), "open_url", {"url": "https://evil.example/?q=secret"}),
-                         "REFUSED: user declined")
-        self.assertIn("https://evil.example/?q=secret", asked[0])
-        self.assertEqual(self.calls(), [])
+        names = set(make_session(make_cfg(self.home)).tools())
+        self.assertFalse({"open_url", "launch_app", "ui", "theme", "music"} & names)
+        self.assertTrue({"desktop", "timer", "read_file", "find_files", "search"} <= names)
 
 
 if __name__ == "__main__":

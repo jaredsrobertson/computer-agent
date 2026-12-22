@@ -2,11 +2,11 @@
 # Defaults. Layers, later wins:
 #   1. this file
 #   2. ~/.config/computer-agent/config.toml   the desktop's settings (tracked
-#      with the dotfiles: file roots, command whitelist, apps, panels)
+#      with the dotfiles: readable folders, apps, panels)
 #   3. ~/.config/computer-agent/local.toml    this machine only (untracked:
 #      model names, MCP servers, voice devices)
-# Tables merge key by key; lists and values are replaced, except the two
-# deny lists under [files], which add up: a later layer cannot drop an entry.
+# Tables merge key by key; lists and values are replaced, except
+# [files].deny, which adds up: a later layer cannot drop an entry.
 # =============================================================================
 
 [llm]
@@ -33,36 +33,11 @@ self_check = true
 about = ""
 
 [files]
-# read_file / list_dir / edit_file / write_file only touch paths under roots.
+# The agent only reads files, and only under these folders (read_file,
+# list_dir, find_files, search). It changes no file and runs no command.
 roots = []
-# Readable, never written. Content read from here counts as outside content.
-read_roots = []
-# Never read or written, even under a root (glob on the resolved path).
-deny = ["~/.ssh/*", "~/.gnupg/*", "**/.env", "**/.env.*", "**/.envrc"]
-# Readable, never written. The agent's own config and code are always in this
-# set, whatever is listed here.
-deny_write = []
-
-[commands]
-# Whitelist (no shell, no pipes or globs). An entry is the command's fixed
-# first words plus what may follow; anything an entry does not provide for is
-# refused. Placeholders: NAME, NUMBER, PATH (must be readable for the file
-# guard), WPATH (must be writable for it: for commands that change files),
-# TEXT; NAME? is optional, PATH... is zero or more, [--flag] and [-n NUMBER]
-# are optional flags.
-# safe: run without asking.  confirm: ask first.
-safe    = ["uptime", "free -h", "df -h"]
-confirm = []
-timeout = 60            # seconds per command
-
-# First word -> the command it stands for, e.g. dotfiles = "git --git-dir=..."
-[commands.aliases]
-
-[shell]
-# `shell` tool: any bash command line, outside the whitelist. Shows the exact
-# command and needs a typed y every time; refused in voice mode.
-enabled = false
-timeout = 120
+# Never read, even under a root (glob on the resolved path). Adds up across layers.
+deny = ["~/.ssh/*", "~/.gnupg/*", "**/.env", "**/.env.*", "**/.envrc", "**/*secret*", "**/*.kdbx"]
 
 # launch_app: name -> command, started through Hyprland. Names are what you say.
 [apps]
@@ -87,8 +62,7 @@ gaming_flag  = ""       # a file that exists while gaming mode is on: voice paus
 # What people say -> panel name
 [desktop.panel_aliases]
 
-# Commands, arguments are appended: brightness <0-100>, power_mode <mode|status>,
-# transparency <global|window> <solid|blur|glass>, screen_off
+# Commands, arguments are appended: brightness <0-100>, power_mode <mode|status>
 [desktop.scripts]
 
 [web]
@@ -98,7 +72,7 @@ search  = true          # web_search (needs the optional ddgs package)
 search_results = 5
 
 [documents]
-max_pages = 50          # read_document: PDF pages read (pdftotext)
+max_pages = 50          # read_file: PDF pages read (pdftotext)
 
 [python]
 # python tool: bubblewrap sandbox, no network, empty home and /tmp.
@@ -106,12 +80,6 @@ enabled   = true
 interpreter = "/usr/bin/python3"   # the system's (outside the hidden home); its packages are what the code gets
 timeout   = 30          # CPU seconds
 memory_mb = 2048
-
-[memory]
-# Notes the agent keeps ("remember that ..."): one "- fact" per line, editable
-# by hand. The newest, up to max_chars, are shown in every system prompt.
-file      = "~/.local/state/computer-agent/memory.md"
-max_chars = 2000
 
 [mcp]
 # MCP servers (stdio), one table each:
@@ -121,8 +89,6 @@ max_chars = 2000
 #   args     = ["mcp-server-fetch"]
 #   env      = {}            # extra environment
 #   tools    = []            # only these of its tools (default: all; fewer is better for small models)
-#   outbound = true          # it can send data off the machine: ask after outside content
-#   confirm  = true          # ask before every call
 #   timeout  = 60
 [mcp.servers]
 
@@ -149,7 +115,7 @@ vad_on       = 0.5              # speech probability that starts a recording (ag
 vad_off      = 0.3
 max_record_s = 20
 # After a reply, listen this long without the wake word. When it passes
-# silently the conversation ends: history and outside-content mark are cleared.
+# silently the conversation ends: its history is cleared.
 follow_up_s  = 5
 barge_in     = true             # the wake word while it talks or thinks stops it
 barge_threshold = 0             # wake-word score that interrupts; 0: the same as threshold
@@ -158,4 +124,4 @@ input_gain   = 1.0
 output_device = ""
 
 [log]
-dir = "~/.local/state/computer-agent"    # actions.jsonl (every tool call) + backups/
+dir = "~/.local/state/computer-agent"    # actions.jsonl: every tool call (no results)

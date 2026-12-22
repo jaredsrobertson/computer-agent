@@ -5,10 +5,6 @@ A server starts on its first call, not at launch: its tool list is cached
 (~/.cache/computer-agent/mcp-<name>.json, keyed by the server's settings), so
 `agent` starts fast. Without a cache entry the server is started once to list
 its tools. `agent --mcp` lists the servers and refreshes the cache.
-
-Every result is outside content. A server marked `outbound` (default) can send
-data off the machine, so after outside content its calls need approval; with
-`confirm` every call does.
 """
 
 from __future__ import annotations
@@ -196,13 +192,10 @@ class Hub:
         schema = t.get("inputSchema") or {"type": "object", "properties": {}}
 
         def run(turn: Turn, **args) -> str:
-            if spec.get("confirm", True):
-                turn.guard.require(f"MCP {server}: {t['name']} {json.dumps(args, ensure_ascii=False)[:2000]}")
             return self.server(server).call(t["name"], args)
 
         return Tool(full, f"[{server}] " + (t.get("description") or "")[:600], run,
-                    schema.get("properties", {}), tuple(schema.get("required", [])),
-                    outbound=bool(spec.get("outbound", True)))
+                    schema.get("properties", {}), tuple(schema.get("required", [])))
 
     def close(self) -> None:
         for s in self.running.values():

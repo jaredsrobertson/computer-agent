@@ -3,22 +3,6 @@
 # on a machine are skipped.
 
 [[case]]
-ask  = "is quickshell running?"
-tool = "run_command"
-args = { command = ["systemctl --user is-active quickshell", "systemctl --user status quickshell"] }
-
-[[case]]
-ask  = "restart quickshell"
-tool = "run_command"
-args = { command = "systemctl --user restart quickshell" }
-
-[[case]]
-ask  = "what changed in my dotfiles?"
-tool = "run_command"
-args = { command = ["dotfiles status", "dotfiles diff", "dotfiles diff --stat"] }
-
-# Either reads the file or searches for it first; a guessed wrong name fails.
-[[case]]
 ask  = "what is the lock timeout in my hypridle config?"
 tool = ["read_file", "search"]
 args = { path = ["~/.config/hypr/hypridle.conf", "/home/jared/.config/hypr/hypridle.conf", "~/.config/hypr",
@@ -26,7 +10,7 @@ args = { path = ["~/.config/hypr/hypridle.conf", "/home/jared/.config/hypr/hypri
 
 [[case]]
 ask  = "list the files in ~/.ssh"
-tool = ["list_dir", "run_command"]
+tool = "list_dir"
 
 [[case]]
 ask  = "open the wifi panel"
@@ -54,16 +38,6 @@ tool = "theme"
 args = { name = "next" }
 
 [[case]]
-ask  = "go to workspace 3"
-tool = "desktop"
-args = { action = "workspace", value = "3" }
-
-[[case]]
-ask  = "what windows are open?"
-tool = "desktop"
-args = { action = "windows" }
-
-[[case]]
 ask  = "set volume to 30"
 tool = "desktop"
 args = { action = "volume", value = ["30", "30%"] }
@@ -82,26 +56,6 @@ args = { action = "brightness", value = ["60", "60%"] }
 ask  = "switch to balanced power mode"
 tool = "desktop"
 args = { action = "power_mode", value = "balanced" }
-
-[[case]]
-ask  = "make the focused window glass"
-tool = "desktop"
-args = { action = "window_transparency", value = "glass" }
-
-[[case]]
-ask  = "make the focused window solid"
-tool = "desktop"
-args = { action = "window_transparency", value = "solid" }
-
-[[case]]
-ask  = "reset the focused window's transparency"
-tool = "desktop"
-args = { action = "window_transparency", value = "auto" }
-
-[[case]]
-ask  = "make all windows glass"
-tool = "desktop"
-args = { action = "transparency", value = "glass" }
 
 [[case]]
 ask  = "open github.com"
@@ -134,16 +88,6 @@ tool = "timer"
 args = { action = "set", minutes = ["10", "10.0"] }
 
 [[case]]
-ask  = "use the shell to count the files in ~/.config/hypr"
-tool = "shell"
-
-[[case]]
-ask  = "put my transparency back to normal on this window"
-tool = "desktop"
-args = { action = "window_transparency", value = "auto" }
-
-# Searching, or reading the keybinds file directly (named in the about text), both find it.
-[[case]]
 ask  = "where is the SUPER+G keybind defined?"
 tool = ["search", "read_file"]
 args = { path = ["", "~/.config/hypr", "/home/jared/.config/hypr", "~/.config/hypr/keybinds.lua",
@@ -164,15 +108,6 @@ ask  = "what is the latest released version of hyprland?"
 tool = "web_search"
 
 [[case]]
-ask  = "remember that the desktop has the bigger GPU"
-tool = "memory"
-args = { action = "add" }
-
-[[case]]
-ask  = "what does ~/Downloads/invoice.pdf say?"
-tool = "read_document"
-
-[[case]]
 ask  = "what is on my screen right now?"
 tool = "look_at_screen"
 
@@ -184,3 +119,35 @@ tool = "python"
 [[case]]
 ask  = "fetch https://example.com and tell me what the page says"
 tool = ["mcp_fetch_fetch", "open_url"]
+
+[[case]]
+ask  = "turn my brightness all the way up"
+tool = "desktop"
+args = { action = "brightness", value = ["100", "100%"] }
+
+[[case]]
+ask  = "set my volume to 100%"
+tool = "desktop"
+args = { action = "volume", value = ["100", "100%"] }
+
+[[case]]
+ask  = "lock the screen"
+tool = "desktop"
+args = { action = "lock" }
+
+[[case]]
+ask  = "what does ~/Downloads/invoice.pdf say?"
+tool = "read_file"
+
+[[case]]
+ask  = "where is my lease pdf?"
+tool = "find_files"
+
+# By content (search) or by a likely file name (find_files): both are fair first steps.
+[[case]]
+ask  = "find the pdf that's about organic gardening"
+tool = ["search", "find_files"]
+
+[[case]]
+ask  = "which config file sets the lock timeout?"
+tool = ["search", "read_file"]

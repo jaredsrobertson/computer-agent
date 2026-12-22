@@ -2,12 +2,9 @@
 
     wake word or push-to-talk -> beep -> record until quiet -> Whisper
     -> agent (reply spoken sentence by sentence) -> short follow-up window
-    -> back to waiting; the conversation ends there (history and the
-       outside-content mark are cleared)
+    -> back to waiting; the conversation ends there (history is cleared)
 
 While the agent thinks or speaks, the wake word or push-to-talk interrupts it.
-Approvals are a spoken two-digit code. Anything that needs a typed approval
-(file writes, shell, coding jobs) is refused by voice.
 """
 
 from __future__ import annotations
@@ -17,14 +14,12 @@ import re
 import signal
 import sys
 import threading
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 from .. import desktop_env as de
 from ..config import xpath
-from . import confirm as code
 from .audio import FRAME, RATE
 
 STOP_WORDS = {"stop", "cancel", "never mind", "nevermind", "nothing", "forget it", "stop it", "quiet", "be quiet"}
@@ -53,7 +48,6 @@ class Voice:
     def __init__(self, cfg: dict, parts: Parts, phrase: str):
         self.cfg, self.v, self.p, self.phrase = cfg, cfg["voice"], parts, phrase
         self.ptt = threading.Event()                # SIGUSR1 from `agent --ptt`
-        self.confirming = threading.Event()         # the barge-in watcher leaves the mic alone
         flag = cfg.get("desktop", {}).get("gaming_flag", "")
         self.gaming_flag = xpath(flag) if flag else None
 
@@ -125,9 +119,6 @@ class Voice:
         peak = 0.0
         try:
             while busy():
-                if self.confirming.is_set():
-                    time.sleep(0.05)
-                    continue
                 frame = self.p.feed.get(timeout=0.05)
                 if self.ptt.is_set():
                     self.ptt.clear()
@@ -179,26 +170,6 @@ class Voice:
             status(f"error: {out['error']}")
             sp.say(f"Error: {str(out['error'])[:200]}")
         return False
-
-    def confirm(self, summary: str, keyboard: bool = False) -> bool:
-        """The approval function for the guard while in voice mode."""
-        self.confirming.set()
-        try:
-            self.p.speaker.wait()
-            print(f"\n── approval (voice) ──\n{summary}", file=sys.stderr)
-            if keyboard:
-                self.p.speaker.say("That needs a typed approval at the keyboard, so not by voice.")
-                return False
-            c = code.new_code()
-            self.p.speaker.say(f"To allow: {summary.splitlines()[0][:160]}. Say {code.spoken(c)}.")
-            self.p.beep(660)
-            heard = self.listen()
-            ok = code.matches(c, heard)
-            print(f"[voice approval] code {c}, heard {heard!r} -> {'yes' if ok else 'no'}", file=sys.stderr)
-            self.p.speaker.say("Done." if ok else "Not allowed.")
-            return ok
-        finally:
-            self.confirming.clear()
 
 
 def run(cfg: dict, voice: Voice, agent, log, on_tool=None, once: bool = False) -> int:

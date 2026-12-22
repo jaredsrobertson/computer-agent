@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 
 from ..guard import Refused
-from ..registry import STRING, Own, Turn, tool
+from ..registry import STRING, Turn, tool
 
 HIDDEN = ("/tmp", "/run", "/home", "/root", "/mnt", "/media", "/srv", "/var")
 
@@ -44,7 +44,7 @@ def prelude(cfg: dict) -> str:
       "access to the user's files (errors about those are expected, not faults). For calculations, conversions, "
       "parsing text already in the conversation. Standard library only (no pip packages: zoneinfo for time "
       "zones, datetime, math, json). print() what you need.",
-      {"code": STRING}, ("code",), trusted=True,
+      {"code": STRING}, ("code",),
       when=lambda cfg: bool(cfg["python"].get("enabled")) and bool(shutil.which("bwrap"))
       and Path(cfg["python"]["interpreter"]).exists(),
       hint="python for exact calculations (dates, units, math).")
@@ -61,4 +61,4 @@ def python(turn: Turn, code: str) -> str:
     if r.stderr.startswith("bwrap:"):           # the sandbox itself failed, the code never ran
         return f"ERROR: sandbox could not start: {r.stderr.strip()[:500]}"
     out = (r.stdout + (("\n[stderr]\n" + r.stderr) if r.stderr.strip() else "")).strip()
-    return Own(f"exit {r.returncode}\n{out or '(no output: print() what you need)'}")
+    return f"exit {r.returncode}\n{out or '(no output: print() what you need)'}"
