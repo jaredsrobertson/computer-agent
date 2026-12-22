@@ -2,18 +2,17 @@
 # =============================================================================
 # install.sh — set up computer-agent for this user. Safe to run again.
 #
-#   ./install.sh [--enable-voice|--disable-voice] [--enable-webui] [--no-voice] [--no-webui]
+#   ./install.sh [--enable-voice|--disable-voice] [--no-voice]
 #
 #   venv         ~/.local/share/computer-agent/venv (Python 3.12 via uv), this
 #                repo installed editable with the web and voice extras
 #   launcher     ~/.local/bin/agent
 #   llama-swap   ~/.config/llama-swap/config.yaml -> llama-swap/<laptop|desktop>.yaml
 #                (an existing file is kept as config.yaml.bak-<time>)
-#   units        llama-swap (enabled), open-webui (linked; enabled only with
-#                --enable-webui), agent-voice (linked, never enabled: the
-#                desktop session starts it when this machine opts in with
-#                --enable-voice, which writes ~/.local/state/computer-agent/voice-autostart)
-#   Open WebUI   its own venv in ~/.local/share/open-webui (large: pulls torch)
+#   units        llama-swap (enabled; chat page at http://127.0.0.1:9292/ui),
+#                agent-voice (linked, never enabled: the desktop session starts
+#                it when this machine opts in with --enable-voice, which writes
+#                ~/.local/state/computer-agent/voice-autostart)
 #   migration    voice models from the old agent, if present
 #
 # Packages are not installed: missing ones are listed (packages.txt).
@@ -27,20 +26,17 @@ STATE="${XDG_STATE_HOME:-$HOME/.local/state}"
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}"
 VENV="$DATA/computer-agent/venv"
 VOICE_DIR="$DATA/computer-agent/voice"
-WEBUI_DIR="$DATA/open-webui"
 BIN="$HOME/.local/bin"
 OLD_DATA="$DATA/agent"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 
-VOICE=true WEBUI=true ENABLE_VOICE=false DISABLE_VOICE=false ENABLE_WEBUI=false
+VOICE=true ENABLE_VOICE=false DISABLE_VOICE=false
 for arg in "$@"; do
     case "$arg" in
         --enable-voice) ENABLE_VOICE=true ;;
         --disable-voice) DISABLE_VOICE=true ;;
-        --enable-webui) ENABLE_WEBUI=true ;;
         --no-voice)     VOICE=false ;;
-        --no-webui)     WEBUI=false ;;
-        -h|--help)      sed -n '3,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help)      sed -n '3,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "install.sh: unknown option $arg" >&2; exit 2 ;;
     esac
 done
@@ -112,7 +108,7 @@ fi
 
 # --- units ---------------------------------------------------------------------------------
 section "Services"
-for unit in llama-swap agent-voice open-webui; do
+for unit in llama-swap agent-voice; do
     systemctl --user link "$REPO/units/$unit.service" &>/dev/null || {
         # `link` refuses when a plain file of that name exists: keep it aside, link ours
         own="$CONF/systemd/user/$unit.service"
@@ -142,27 +138,6 @@ elif $VOICE && $ENABLE_VOICE; then
 elif [[ -e "$marker" ]]; then say "agent-voice: starts at login"
 else say "agent-voice: linked, not started at login (--enable-voice)"; fi
 
-# --- Open WebUI -------------------------------------------------------------------------------
-section "Open WebUI"
-if ! $WEBUI; then
-    say "skipped (--no-webui)"
-else
-    if [[ ! -x "$WEBUI_DIR/venv/bin/open-webui" ]]; then
-        say "installing into $WEBUI_DIR/venv (large; several minutes)"
-        mkdir -p "$WEBUI_DIR/data"
-        if { [[ -x "$WEBUI_DIR/venv/bin/python" ]] || uv venv -q --python 3.12 "$WEBUI_DIR/venv"; } \
-            && uv pip install -q --python "$WEBUI_DIR/venv/bin/python" open-webui; then say "installed"
-        else warn "Open WebUI install failed"; fi
-    else
-        say "present"
-    fi
-    if $ENABLE_WEBUI; then enable open-webui
-    elif systemctl --user is-enabled --quiet open-webui.service 2>/dev/null; then
-        systemctl --user try-restart open-webui.service    # picks up the llama-swap settings
-        say "open-webui: enabled (http://127.0.0.1:8080)"
-    else say "open-webui: linked, not enabled (--enable-webui; or start it: systemctl --user start open-webui)"; fi
-fi
-
 # --- migration from the old agent ----------------------------------------------------------------
 section "Old agent"
 if [[ -d "$OLD_DATA" ]]; then
@@ -173,12 +148,17 @@ if [[ -d "$OLD_DATA" ]]; then
 fi
 old=()
 # Left by earlier versions of this agent: the notes search index, saved notes,
-# file backups (the agent no longer writes files or keeps notes).
+# file backups (the agent no longer writes files or keeps notes), Open WebUI.
 for p in "$OLD_DATA" "$CONF/agent" "$STATE/agent" "$HOME/.local/bin/uv" "$HOME/.local/bin/uvx" \
          "$STATE/computer-agent/index.sqlite" "$STATE/computer-agent/memory.md" \
-         "$STATE/computer-agent/backups"; do
+         "$STATE/computer-agent/backups" "$DATA/open-webui"; do
     [[ -e "$p" ]] && old+=("$p")
 done
+if [[ -L "$CONF/systemd/user/open-webui.service" || -e "$CONF/systemd/user/open-webui.service" ]]; then
+    systemctl --user disable --now open-webui.service &>/dev/null
+    rm -f "$CONF/systemd/user/open-webui.service"; systemctl --user daemon-reload
+    say "open-webui.service stopped and removed"
+fi
 pkgs=()
 for p in ollama ollama-cuda ollama-rocm; do pacman -Q "$p" &>/dev/null && pkgs+=("$p"); done
 if ((${#old[@]} + ${#pkgs[@]})); then

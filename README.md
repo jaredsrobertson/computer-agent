@@ -13,15 +13,14 @@ screen (the model itself reads images), python sandbox, MCP servers.
 ## Install
 
     git clone https://github.com/jaredsrobertson/computer-agent ~/src/computer-agent
-    ~/src/computer-agent/install.sh [--enable-voice] [--enable-webui]
+    ~/src/computer-agent/install.sh [--enable-voice]
 
 (With the dotfiles: `dots agent [same options]` clones or updates and runs it.)
 It creates `~/.local/share/computer-agent/venv`, writes the `agent` launcher to
 `~/.local/bin`, links `llama-swap/<laptop|desktop>.yaml` (by whether the
-machine has a battery) and the units in `units/`, enables llama-swap, and
-installs Open WebUI (models from llama-swap) in its own venv. llama-swap has a
-chat page of its own at http://127.0.0.1:9292/ui. Open WebUI starts at login
-only with `--enable-webui`; voice only with `--enable-voice` (the desktop
+machine has a battery) and the units in `units/`, and enables llama-swap
+(chat page at http://127.0.0.1:9292/ui). Voice starts at login only with
+`--enable-voice` (the desktop
 session starts it; `--disable-voice` undoes it). Missing packages are listed
 (`packages.txt`), not installed.
 

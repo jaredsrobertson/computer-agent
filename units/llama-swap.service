@@ -1,5 +1,5 @@
 [Unit]
-Description=llama-swap model server (computer-agent, Open WebUI)
+Description=llama-swap model server (computer-agent; chat page at /ui)
 Documentation=https://github.com/mostlygeek/llama-swap
 
 [Service]
