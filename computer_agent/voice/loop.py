@@ -165,7 +165,7 @@ class Voice:
             print("\n[interrupted]", file=sys.stderr)
             worker.join()
             return True
-        print()
+        print(flush=True)       # the journal shows a line only once it ends
         if "error" in out:
             status(f"error: {out['error']}")
             sp.say(f"Error: {str(out['error'])[:200]}")
