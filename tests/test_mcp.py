@@ -69,6 +69,15 @@ class Mcp(Base):
         session.tools()
         self.assertEqual(self.started(), 3)
 
+    def test_a_server_that_died_is_started_again(self):
+        session, hub = self.hub()
+        dispatch(Turn(session), "mcp_srv_fetch", {"url": "u"})
+        proc = hub.running["srv"].proc
+        proc.kill()
+        proc.wait()
+        self.assertIn('fetch {"url": "u"}', dispatch(Turn(session), "mcp_srv_fetch", {"url": "u"}))
+        self.assertEqual(self.started(), 2)
+
     def test_a_broken_server_does_not_stop_the_agent(self):
         session, hub = self.hub(command="/nonexistent/server")
         self.assertFalse([n for n in session.tools() if n.startswith("mcp_")])

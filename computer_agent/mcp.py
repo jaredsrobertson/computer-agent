@@ -149,9 +149,10 @@ class Hub:
 
     # --- servers and their tool lists ------------------------------------------
     def server(self, name: str) -> Server:
-        if name not in self.running:
-            self.running[name] = Server(name, self.specs[name], self.log_dir)
-        return self.running[name]
+        s = self.running.get(name)
+        if s is None or s.proc.poll() is not None:      # not started yet, or it died since
+            s = self.running[name] = Server(name, self.specs[name], self.log_dir)
+        return s
 
     def _cache_file(self, name: str) -> Path:
         return self.cache / f"mcp-{name}.json"
