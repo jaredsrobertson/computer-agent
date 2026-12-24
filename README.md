@@ -6,8 +6,7 @@ changes no file and runs no command of the model's choosing. Text and voice
 get the same tools.
 
 Tools: files, read only (read text and PDFs in pages, list, find by name,
-search inside files and PDFs), desktop (volume, mute, brightness, power mode,
-lock), apps, web pages, panels, theme, music, reminders, web search, the
+search inside files and PDFs), desktop (power mode, lock), apps, web pages, panels, theme, music, reminders, web search, the
 screen (the model itself reads images), python sandbox, MCP servers.
 
 ## Install
@@ -63,8 +62,18 @@ openWakeWord is installed with `--no-deps`: its declared Linux dependency
 (tflite-runtime) has no Python 3.12 builds; it runs on onnxruntime instead.
 
 Wake word or `agent --ptt` (a keybind) starts a request; the reply is spoken.
-When the short follow-up window after a reply passes in silence, the
-conversation ends and its history is cleared.
+Then the conversation ends and its history is cleared, unless the reply was a
+question: its answer needs no wake word.
+
+The wake word is ignored while the computer plays sound or another program
+uses the microphone; push-to-talk still works. Too many false triggers: raise
+`wake_frames` before `threshold`. Every trigger's score is in the action log.
+
+## Exact phrases
+
+"play X", "open <app or panel>", "<name> theme", "next theme", "close panels",
+"lock the screen" and "what time is it" act without the model
+(`computer_agent/direct.py`; `[agent].direct = false` turns it off).
 
 ## Tests
 

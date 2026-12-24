@@ -7,12 +7,12 @@ import time
 import unittest
 from pathlib import Path
 
-from support import FakeServer, call, make_cfg, make_session, text
+from support import FakeServer, make_cfg, make_session, text
 
 from computer_agent import tools  # noqa: F401
 from computer_agent.agent import Agent
 from computer_agent.llm import LLM
-from computer_agent.voice import loop
+from computer_agent.voice import activity, loop
 from computer_agent.voice.models import WakeWord
 from computer_agent.voice.speaker import Speaker
 
@@ -92,7 +92,8 @@ class Base(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
 
     def cfg(self, **over):
-        return make_cfg(self.home, voice={"silence_ms": 240, "max_record_s": 5, "follow_up_s": 1}, **over)
+        voice = {"silence_ms": 240, "max_record_s": 5, "follow_up_s": 1, "wake_frames": 1}
+        return make_cfg(self.home, voice=voice, **over)
 
 
 class Recording(Base):
@@ -131,6 +132,53 @@ class Barge(Base):
         self.assertFalse(loop._only("", "computer"))
 
 
+class Waiting(Base):
+    def wait(self, script, frames=1, busy=lambda: ("", "")):
+        p = parts(script, [], [])
+        p.feed.end = True
+        p.activity = busy
+        v = loop.Voice(self.cfg(), p, "computer")
+        v.v["wake_frames"] = frames
+        return v
+
+    def test_the_score_must_hold(self):
+        with self.assertRaises(End):
+            self.wait(["wake", "wake", "quiet", "wake", "wake", "quiet"], frames=3).wait_wake()
+        self.assertEqual(self.wait(["wake"] * 3, frames=3).wait_wake(), "1.00")
+
+    def test_wake_word_is_off_while_audio_plays_but_not_push_to_talk(self):
+        with self.assertRaises(End):
+            self.wait(["wake"] * 5, busy=lambda: ("audio", "Zen")).wait_wake()
+        v = self.wait(["wake"] * 200, busy=lambda: ("call", "Zen"))
+        threading.Timer(0.05, v.ptt.set).start()
+        self.assertEqual(v.wait_wake(), "push-to-talk")
+
+    def test_wake_word_does_not_interrupt_while_audio_plays(self):
+        v = self.wait(["wake"] * 5, busy=lambda: ("audio", "Zen"))
+        self.assertFalse(v.watch(lambda: bool(v.p.feed.script)))
+
+
+class Busy(unittest.TestCase):
+    """Stream properties as PipeWire's pactl reports them."""
+
+    def reason(self, playing=(), recording=()):
+        clients = [{"index": 7, "properties": {"application.process.id": "42"}},
+                   {"index": 8, "properties": {"application.process.id": "43"}}]
+        return activity.reason(list(playing), list(recording), clients, 42, ["easyeffects"])
+
+    def stream(self, name, corked=False, client="8", **props):
+        return {"corked": corked, "mute": False, "client": client, "properties": {"application.name": name, **props}}
+
+    def test_what_counts(self):
+        s = self.stream
+        self.assertEqual(self.reason([s("Zen")]), ("audio", "Zen"))
+        self.assertEqual(self.reason([s("Zen")], [s("Discord")]), ("call", "Discord"))
+        self.assertEqual(self.reason([s("Zen", corked=True), s("ALSA [python]", client="7"), s("EasyEffects"),
+                                      s("Music", client="n/a", **{"node.link-group": "loopback-1"})],
+                                     [s("ALSA [python]", client="7"), s("cava", **{"stream.capture.sink": "true"})]),
+                         ("", ""))
+
+
 class Loop(Base):
     def setUp(self):
         super().setUp()
@@ -149,27 +197,42 @@ class Loop(Base):
 
     def test_wake_request_reply_spoken(self):
         req = ["quiet"] * 4 + ["speech", "speech", "quiet", "quiet", "quiet", "quiet"]
-        cfg, voice, agent, log, spoken = self.run_loop(["wake"] + req, ["what time is it"],
+        cfg, voice, agent, log, spoken = self.run_loop(["wake"] + req, ["how late is it"],
                                                        [text("It is noon. Have a nice day.")])
         loop.run(cfg, voice, agent, log, once=True)
         voice.p.speaker.wait()
         self.assertEqual(spoken, ["It is noon.", "Have a nice day."])
-        self.assertIn("what time is it", self.server.requests[0]["messages"][-1]["content"])
+        self.assertIn("how late is it", self.server.requests[0]["messages"][-1]["content"])
 
-    def test_silent_follow_up_ends_the_conversation(self):
-        req = ["quiet"] * 4 + ["speech", "speech", "quiet", "quiet", "quiet", "quiet"]
-        cfg, voice, agent, log, spoken = self.run_loop(["wake"] + req + ["quiet"] * 300, ["what is in there"],
-                                                       [call("list_dir", {"path": str(self.home / "cfgdir")}),
-                                                        text("Nothing.")])
+    def talk(self, replies, heard, script):
+        """Runs until the frames run out; returns requests and history sizes at each reset."""
+        cfg, voice, agent, log, spoken = self.run_loop(script, heard, [text(r) for r in replies])
         voice.p.feed.end = True
-        resets = []
-        real = agent.reset
+        agent.llm.load = lambda: None
+        resets, real = [], agent.reset
         agent.reset = lambda: (resets.append(len(agent.messages)), real())
-        with self.assertRaises(End):                                   # the feed runs out while waiting again
+        with self.assertRaises(End):
             loop.run(cfg, voice, agent, log)
-        self.assertEqual(len(resets), 1)
-        self.assertGreater(resets[0], 2)                               # it had a conversation to forget
-        self.assertEqual(len(agent.messages), 1)
+        self.assertEqual(len(agent.messages), 1)                       # nothing is remembered
+        return len(self.server.requests), resets
+
+    REQUEST = ["quiet"] * 4 + ["speech", "speech", "quiet", "quiet", "quiet", "quiet"]
+
+    def test_a_statement_ends_the_conversation(self):
+        n, resets = self.talk(["Done."], ["do it", "room talk"], ["wake"] + self.REQUEST * 3)
+        self.assertEqual((n, resets), (1, [3]))
+
+    def test_a_question_gets_an_answer_but_not_forever(self):
+        n, _ = self.talk(["Which one?"] * 9, ["open it", *["room talk"] * 9], ["wake"] + self.REQUEST * 9)
+        self.assertEqual(n, 1 + loop.FOLLOW_UPS)
+
+    def test_no_answer_to_a_question_ends_the_conversation(self):
+        n, resets = self.talk(["Which one?"], ["open it"], ["wake"] + self.REQUEST + ["quiet"] * 300)
+        self.assertEqual((n, resets), (1, [3]))
+
+    def test_disregard(self):
+        n, _ = self.talk([], ["Disregard."], ["wake"] + self.REQUEST)
+        self.assertEqual(n, 0)
 
 
 if __name__ == "__main__":

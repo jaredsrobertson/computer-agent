@@ -1,5 +1,4 @@
-"""Desktop tools: browser, apps, shell panels, theme, audio, brightness,
-power mode, lock."""
+"""Desktop tools: browser, apps, shell panels, theme, power mode, lock."""
 
 from __future__ import annotations
 
@@ -22,7 +21,7 @@ def _has(*path: str):
     return check
 
 
-def _norm(s: str) -> str:
+def norm(s: str) -> str:
     return "".join(c for c in s.lower() if c.isalnum())
 
 
@@ -87,12 +86,12 @@ def theme_ids(cfg: dict) -> list[str]:
       {"name": STRING}, ("name",), when=_has("calls", "theme"),
       hint=lambda cfg: f"theme for color themes: {', '.join(theme_ids(cfg)) or 'none found'}.")
 def theme(turn: Turn, name: str) -> str:
-    n = _norm(name)
+    n = norm(name)
     if n in ("next", "another", "random", "cycle"):
         de.ipc(turn.cfg, "theme_next")
         return "switched to the next theme"
     ids = theme_ids(turn.cfg)
-    hits = [i for i in ids if _norm(i) == n] or [i for i in ids if n and n in _norm(i)]
+    hits = [i for i in ids if norm(i) == n] or [i for i in ids if n and n in norm(i)]
     if len(hits) != 1:
         raise Refused(f"no single theme matches {name!r}; themes: {', '.join(ids) or 'none found'}")
     de.ipc(turn.cfg, "theme", hits[0])
@@ -100,7 +99,6 @@ def theme(turn: Turn, name: str) -> str:
 
 
 # --- desktop actions -------------------------------------------------------------
-SINK = "@DEFAULT_AUDIO_SINK@"
 # what people say -> power mode
 POWER_MODES = {
     "low": "low", "low power": "low", "power saver": "low", "power saving": "low", "saver": "low",
@@ -113,32 +111,6 @@ POWER_MODES = {
 }
 GAMING_REPLY = ("Gaming mode is on. I unloaded the AI models; say it again after gaming, or turn gaming mode "
                 "off from the battery panel.")
-
-
-def _number(action: str, value: str, lo: int, hi: int) -> int:
-    try:
-        n = round(float(value.rstrip("%")))
-    except ValueError:
-        raise Refused(f"{action} needs a number {lo}-{hi}") from None
-    if not lo <= n <= hi:
-        raise Refused(f"{action} {n} is outside {lo}-{hi}")
-    return n
-
-
-def _volume(turn, value):
-    n = _number("volume", value, 0, 100)
-    return de.result(de.run(["wpctl", "set-volume", "-l", "1.0", SINK, f"{n / 100:.2f}"]), f"volume {n}%")
-
-
-def _mute(turn, value):
-    r = de.run(["wpctl", "set-mute", SINK, "toggle"])
-    now = de.run(["wpctl", "get-volume", SINK]).stdout
-    return de.result(r, "output is now muted" if "MUTED" in now else "output is now unmuted (sound on)")
-
-
-def _brightness(turn, value):
-    n = _number("brightness", value, 0, 100)
-    return de.result(de.run(de.command(turn.cfg, "brightness", n)), f"brightness {n}%")
 
 
 def _power_mode(turn, value):
@@ -160,15 +132,14 @@ def _lock(turn, value):
     return de.result(de.run(["loginctl", "lock-session"]), "locked")
 
 
-ACTIONS = {"volume": _volume, "mute": _mute, "brightness": _brightness, "power_mode": _power_mode, "lock": _lock}
+ACTIONS = {"power_mode": _power_mode, "lock": _lock}
 
 
-@tool("desktop", "Desktop control on this machine. volume: output volume `value` 0-100. mute: toggle output "
-      "mute. brightness: screen `value` 0-100. power_mode: `value` low|balanced|max|gaming-on|gaming-off. "
+@tool("desktop", "Desktop control on this machine. power_mode: `value` low|balanced|max|gaming-on|gaming-off. "
       "lock: lock the screen.",
       {"action": {"type": "string", "enum": list(ACTIONS)},
-       "value": {"type": "string", "description": "number or mode, see action"}}, ("action",),
-      hint='desktop for volume, mute, brightness, power mode and lock ("all the way up" is 100).')
+       "value": {"type": "string", "description": "the mode, for power_mode"}}, ("action",),
+      hint="desktop for power mode and lock.")
 def desktop(turn: Turn, action: str, value: str = "") -> str:
     fn = ACTIONS.get(action)
     if not fn:

@@ -1,7 +1,7 @@
 """Command line.
 
     agent                       text REPL (works over SSH)
-    agent "volume to 40"        one request, then exit
+    agent "open the terminal"   one request, then exit
     agent --chat ["…"]          plain chat, no tools
     agent --model NAME          any of the above with another model
     agent --models              models the server offers

@@ -13,6 +13,7 @@ from .guard import Guard, Refused
 from .log import ActionLog
 
 STRING = {"type": "string"}
+FAILED = ("REFUSED", "ERROR", "bad arguments", "unknown tool")       # how a failed call's result starts
 
 
 @dataclass(frozen=True)

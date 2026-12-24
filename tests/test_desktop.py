@@ -8,7 +8,8 @@ from pathlib import Path
 
 from support import make_cfg, make_session
 
-from computer_agent import desktop_env, tools  # noqa: F401
+from computer_agent import desktop_env, direct, tools  # noqa: F401
+from computer_agent.agent import Agent
 from computer_agent.registry import Turn, dispatch
 
 DESKTOP = {
@@ -18,8 +19,7 @@ DESKTOP = {
         "ipc": "quickshell ipc call shell", "overview": "quickshell ipc -c overview call overview toggle",
         "close_panels": ["closeMenu", "closeMusic"],
         "calls": {"state": "agentState", "theme": "switchTheme", "theme_next": "cycleTheme",
-                  "music_play": "musicPlay", "music_status": "musicStatus", "music_volume": "musicVolume",
-                  "music_next": "mediaNext"},
+                  "music_play": "musicPlay", "music_status": "musicStatus", "music_open": "openMusic"},
         "panels": {"wifi": "openMenu wifi", "launcher": "toggleLauncher", "control_center": "openMenu all"},
         "panel_aliases": {"menu": "control_center"},
     },
@@ -32,7 +32,6 @@ case "$name $*" in
   "hyprctl dispatch"*) echo ok ;;
   *musicStatus*) echo "playing Song - Artist" ;;
   "uwsm "*) exit 1 ;;
-  "wpctl get-volume"*) echo "Volume: 0.40 [MUTED]" ;;
   "power.sh status") echo "mode=max"; echo "gaming=1" ;;
   "systemctl --user list-units"*) echo "agent-timer-00000042.timer loaded active waiting Fri 10:00 tea" ;;
   "fails "*) echo nope >&2; exit 3 ;;
@@ -48,8 +47,8 @@ class Base(unittest.TestCase):
         bin_dir = self.home / "bin"
         bin_dir.mkdir()
         self.log = self.home / "calls.log"
-        for name in ("hyprctl", "quickshell", "uwsm", "wpctl", "systemctl", "systemd-run", "loginctl",
-                     "bright.sh", "power.sh", "fails"):
+        for name in ("hyprctl", "quickshell", "uwsm", "systemctl", "systemd-run", "loginctl",
+                     "power.sh", "fails"):
             f = bin_dir / name
             f.write_text(STUB)
             f.chmod(f.stat().st_mode | stat.S_IXUSR)
@@ -64,7 +63,7 @@ class Base(unittest.TestCase):
             (self.home / f"themes/{t}.json").write_text("{}")
         over = {k: dict(v) for k, v in DESKTOP.items()}
         over["desktop"] = {**DESKTOP["desktop"], "themes": str(self.home / "themes"), "scripts": {
-            "brightness": f"{bin_dir}/bright.sh set", "power_mode": f"{bin_dir}/power.sh"}}
+            "power_mode": f"{bin_dir}/power.sh"}}
         self.cfg = make_cfg(self.home, **over)
 
     def go(self, tool_name, /, **args):
@@ -108,16 +107,9 @@ class Desktop(Base):
                                         "quickshell ipc call shell cycleTheme"])
 
     def test_desktop_actions(self):
-        self.assertEqual(self.go("desktop", action="volume", value="40%"), "volume 40%")
-        self.assertTrue(self.go("desktop", action="volume", value="140").startswith("REFUSED"))
-        self.assertEqual(self.go("desktop", action="mute"), "output is now muted")
-        self.assertEqual(self.go("desktop", action="brightness", value="70"), "brightness 70%")
         self.assertEqual(self.go("desktop", action="lock"), "locked")
-        self.assertEqual(self.calls(), ["wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 0.40",
-                                        "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
-                                        "wpctl get-volume @DEFAULT_AUDIO_SINK@", "bright.sh set 70",
-                                        "loginctl lock-session"])
-        for gone in ("workspace", "windows", "transparency", "screen_off"):
+        self.assertEqual(self.calls(), ["loginctl lock-session"])
+        for gone in ("volume", "mute", "brightness", "workspace", "windows", "transparency", "screen_off"):
             self.assertTrue(self.go("desktop", action=gone).startswith("ERROR: unknown action"), gone)
 
     def test_power_mode_and_gaming_reply(self):
@@ -131,13 +123,41 @@ class Desktop(Base):
 
     def test_music(self):
         self.assertEqual(self.go("music", action="play", query=" some song "), "playing Song - Artist")
-        self.assertEqual(self.go("music", action="volume", level=140), "volume 100")
-        self.assertEqual(self.go("music", action="next"), "next: ok")
-        self.assertIn("not set up", self.go("music", action="toggle"))          # no music_toggle call configured
+        self.assertEqual(self.go("music", action="open"), "open: ok")
+        self.assertIn("not set up", self.go("music", action="close"))           # no music_close call configured
+        self.assertTrue(self.go("music", action="toggle").startswith("ERROR"))
         self.assertEqual(self.calls(), ["quickshell ipc call shell musicPlay some song",
                                         "quickshell ipc call shell musicStatus",
-                                        "quickshell ipc call shell musicVolume 100",
-                                        "quickshell ipc call shell mediaNext"])
+                                        "quickshell ipc call shell openMusic"])
+
+    def test_exact_phrases_need_no_model(self):
+        offered = make_session(self.cfg).tools()
+        play = lambda q: ("music", {"action": "play", "query": q})             # noqa: E731
+        for text, want in {
+            "Play Christmas in Hollis by Run-DMC.": play("Christmas in Hollis by Run-DMC"),
+            "computer, play Simon and Garfunkel please": play("Simon and Garfunkel"),
+            "Open the terminal.": ("launch_app", {"name": "terminal"}),
+            "open files": ("launch_app", {"name": "files"}),
+            "show me the wifi panel": ("ui", {"panel": "wifi"}),
+            "open menu": ("ui", {"panel": "control_center"}),
+            "close all panels": ("ui", {"panel": "close"}),
+            "switch to Tokyo Night": ("theme", {"name": "tokyo-night"}),
+            "nord theme": ("theme", {"name": "nord"}), "next theme": ("theme", {"name": "next"}),
+            "lock my laptop": ("desktop", {"action": "lock"}), "What time is it?": ("", {}),
+        }.items():
+            self.assertEqual(direct.match(self.cfg, offered, text), want, text)
+        for text in ("play it again", "play some music", "play Nord and open the terminal", "open the door",
+                     "tokyo", "nord", "switch to balanced", "open terminal and files", "lock", "play",
+                     "how do I play chess", "what theme is this", "close everything", "open github.com"):
+            self.assertIsNone(direct.match(self.cfg, offered, text), text)
+
+    def test_exact_phrase_through_the_agent(self):
+        session, said = make_session(self.cfg), []
+        agent = Agent(None, session)                                            # no model at all
+        self.assertEqual(agent.ask("open the terminal", on_text=said.append), "Opening terminal.")
+        self.assertEqual(said, ["Opening terminal."])
+        self.assertEqual(agent.ask("play Artist"), "Playing Song - Artist.")
+        self.assertEqual([m["role"] for m in agent.messages], ["system", *["user", "assistant"] * 2])
 
     def test_bar_state_is_sent_once_per_change(self):
         for s in ("thinking", "thinking", "idle"):

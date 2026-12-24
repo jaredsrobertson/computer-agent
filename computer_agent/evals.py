@@ -5,9 +5,9 @@ to the real model with the real prompt and tools; nothing is executed. Run it
 after changing the prompt, a tool description or the model.
 
     [[case]]
-    ask  = "set the volume to 30"
+    ask  = "switch to balanced power mode"
     tool = "desktop"                           # or a list of accepted tools
-    args = { action = "volume", value = ["30", "30%"] }
+    args = { action = "power_mode", value = "balanced" }
 
 An expected argument is one value or a list of accepted values; arguments
 not listed are not compared; "" in the list accepts an absent argument. Text

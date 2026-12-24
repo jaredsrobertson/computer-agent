@@ -3,6 +3,7 @@ llama.cpp's llama-server). Standard library only.
 
     chat      streamed chat completion, with tools
     look      one question about an image
+    load      have the server load the model
     n_ctx     the model's context size, as its server reports it
     models    names the server offers
     running   names loaded right now (llama-swap)
@@ -177,6 +178,16 @@ class LLM:
                     break
             self._n_ctx[model] = int(found or self.context)
         return self._n_ctx[model]
+
+    def load(self) -> None:
+        """Have llama-swap load the model, unless it is loaded: called at the
+        wake word, so it loads while the user still speaks. A failure shows up
+        with the request itself."""
+        try:
+            if self.model not in self.running():
+                self._open(f"/upstream/{quote(self.model, safe='')}/health").close()
+        except LLMError:
+            pass
 
     def models(self) -> list[str]:
         return sorted(m["id"] for m in self._json("/v1/models", timeout=10).get("data", []))

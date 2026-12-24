@@ -31,6 +31,9 @@ self_check = true
 # Free text put at the top of the system prompt: what this machine is and
 # where things live.
 about = ""
+# Exact phrases ("play X", "open kitty", "nord theme", "lock the screen") act
+# without the model. false: every request goes to the model.
+direct = true
 
 [files]
 # The agent only reads files, and only under these folders (read_file,
@@ -52,8 +55,7 @@ close_panels = []       # IPC functions that close every panel
 gaming_flag  = ""       # a file that exists while gaming mode is on: voice pauses
 
 # Logical name -> IPC function: state, theme, theme_next, music_play,
-# music_status, music_volume, music_toggle, music_next, music_previous,
-# music_open, music_close
+# music_status, music_open, music_close
 [desktop.calls]
 
 # ui tool: panel name -> IPC function and arguments, e.g. wifi = "openMenu wifi"
@@ -62,7 +64,7 @@ gaming_flag  = ""       # a file that exists while gaming mode is on: voice paus
 # What people say -> panel name
 [desktop.panel_aliases]
 
-# Commands, arguments are appended: brightness <0-100>, power_mode <mode|status>
+# Commands, arguments are appended: power_mode <mode|status>
 [desktop.scripts]
 
 [web]
@@ -100,6 +102,13 @@ data        = "~/.local/share/computer-agent/voice"   # wakewords/, kokoro/, whi
 wake_word   = "hey_jarvis"
 wake_phrase = ""                # how it is shown; empty: from the model name
 threshold   = 0.5
+# The score must stay at the threshold for this many frames of 80 ms. Words
+# that only sound similar rarely hold it; a higher threshold alone does little.
+wake_frames = 3
+# The wake word is ignored while this computer plays sound or another program
+# uses the microphone (needs pactl). Push-to-talk always works.
+pause_on_audio = true
+pause_ignore   = ["easyeffects"]    # programs that do not count (part of the name)
 # faster-whisper. On the CPU it leaves the graphics card to the model (and
 # asleep on a hybrid laptop); small.en takes about a second per request there.
 stt_model   = "small.en"
@@ -114,8 +123,8 @@ silence_ms   = 900              # a request ends after this long without speech
 vad_on       = 0.5              # speech probability that starts a recording (agent --voice-debug)
 vad_off      = 0.3
 max_record_s = 20
-# After a reply, listen this long without the wake word. When it passes
-# silently the conversation ends: its history is cleared.
+# When the agent's reply is a question, listen this long for the answer
+# without the wake word (at most twice in a row). 0: never.
 follow_up_s  = 5
 barge_in     = true             # the wake word while it talks or thinks stops it
 barge_threshold = 0             # wake-word score that interrupts; 0: the same as threshold

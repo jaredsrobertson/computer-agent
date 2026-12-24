@@ -7,9 +7,9 @@ import sys
 import threading
 from collections.abc import Callable
 
-from . import prompt
+from . import direct, prompt
 from .llm import LLM
-from .registry import Session, Turn, dispatch
+from .registry import FAILED, Session, Turn, dispatch
 
 CHARS_PER_TOKEN = 3.0       # until the server has reported a real count; low on purpose
 REPLY_SHARE = 0.25          # part of the context kept free for the reply
@@ -21,7 +21,6 @@ SELF_CHECK = ("(Self-check: compare each part of my request with the tool result
 CONTINUE = "(Continue: finish the remaining steps of my request with tools, then answer in one or two sentences.)"
 NO_ANSWER = "Sorry, the model gave no answer. Please ask again."
 TOO_MANY = "Stopped: too many tool steps for one request."
-FAILED = ("REFUSED", "ERROR", "bad arguments", "unknown tool")
 
 
 def note(text: str) -> None:
@@ -110,6 +109,11 @@ class Agent:
 
         cfg = self.session.cfg
         turn = Turn(self.session, cancel=self.cancel, on_tool=on_tool)
+        if cfg.get("agent", {}).get("direct", True) and (done := direct.answer(turn, text)) is not None:
+            self.messages.append({"role": "assistant", "content": done})
+            if on_text:
+                on_text(done)
+            return done
         schemas = [t.schema() for t in self.session.tools().values()]
         self_check = cfg.get("agent", {}).get("self_check", True)
         tool_calls = 0

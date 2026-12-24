@@ -1,8 +1,12 @@
 """The voice loop.
 
     wake word or push-to-talk -> beep -> record until quiet -> Whisper
-    -> agent (reply spoken sentence by sentence) -> short follow-up window
+    -> agent (reply spoken sentence by sentence)
+    -> if the reply is a question, a short window for the answer
     -> back to waiting; the conversation ends there (history is cleared)
+
+The wake word is ignored in gaming mode, while the computer plays sound and
+while another program uses the microphone (activity.py).
 
 While the agent thinks or speaks, the wake word or push-to-talk interrupts it.
 """
@@ -22,7 +26,9 @@ from .. import desktop_env as de
 from ..config import xpath
 from .audio import FRAME, RATE
 
-STOP_WORDS = {"stop", "cancel", "never mind", "nevermind", "nothing", "forget it", "stop it", "quiet", "be quiet"}
+STOP_WORDS = {"stop", "cancel", "never mind", "nevermind", "nothing", "forget it", "stop it", "quiet", "be quiet",
+              "disregard", "disregard that"}
+FOLLOW_UPS = 2          # answers in a row without the wake word: talk in the room must not keep it going
 PIDFILE = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp") / "computer-agent-voice.pid"
 
 
@@ -42,11 +48,13 @@ class Parts:
     speaker: object                             # .feed .flush .say .busy .wait .stop
     beep: Callable[..., None]
     concat: Callable                            # list of int16 frames -> float32 audio
+    activity: Callable = lambda: ("", "")       # -> (kind, program) while the wake word is to be ignored
 
 
 class Voice:
     def __init__(self, cfg: dict, parts: Parts, phrase: str):
         self.cfg, self.v, self.p, self.phrase = cfg, cfg["voice"], parts, phrase
+        self.asked = False                          # the last reply was a question
         self.ptt = threading.Event()                # SIGUSR1 from `agent --ptt`
         flag = cfg.get("desktop", {}).get("gaming_flag", "")
         self.gaming_flag = xpath(flag) if flag else None
@@ -57,7 +65,9 @@ class Voice:
 
     # --- listening ----------------------------------------------------------------
     def wait_wake(self) -> str:
-        """Block until the wake word or push-to-talk; ignore both in gaming mode."""
+        """Block until the wake word or push-to-talk. Gaming mode ignores both;
+        sound playing or a microphone in use, only the wake word."""
+        need, held, low, paused = max(1, int(self.v["wake_frames"])), 0, 1.0, ""
         self.p.wake_reset()
         self.p.feed.flush()
         self.ptt.clear()
@@ -69,8 +79,19 @@ class Voice:
             if self.ptt.is_set():
                 self.ptt.clear()
                 return "push-to-talk"
-            if frame is not None and (score := self.p.wake(frame)) >= self.v["threshold"]:
-                return f"{score:.2f}"
+            kind, program = self.p.activity()
+            if kind != paused:
+                status(f"wake word off: {program} is {'playing' if kind == 'audio' else 'using the microphone'}"
+                       if kind else "wake word on")
+                de.state(self.cfg, f"paused-{kind}" if kind else "listening")
+                paused, held = kind, 0
+                self.p.wake_reset()
+            if kind or frame is None:
+                continue
+            score = self.p.wake(frame)
+            held, low = (held + 1, min(low, score)) if score >= self.v["threshold"] else (0, 1.0)
+            if held >= need:
+                return f"{low:.2f}"
 
     def listen(self, start_timeout: float = 6.0, quiet: bool = False) -> str:
         """Record one request: starts on speech (VAD, not loudness), ends after
@@ -123,7 +144,7 @@ class Voice:
                 if self.ptt.is_set():
                     self.ptt.clear()
                     return True
-                if barge and frame is not None:
+                if barge and frame is not None and not self.p.activity()[0]:
                     score = self.p.wake(frame)
                     peak = max(peak, score)
                     if score >= limit:
@@ -137,6 +158,7 @@ class Voice:
     def respond(self, agent, text: str, on_tool=None) -> bool:
         """Ask the agent and speak the reply as it streams. True if interrupted."""
         sp, out = self.p.speaker, {}
+        self.asked = False
 
         def on_text(piece: str) -> None:
             if not agent.cancel.is_set():
@@ -169,6 +191,7 @@ class Voice:
         if "error" in out:
             status(f"error: {out['error']}")
             sp.say(f"Error: {str(out['error'])[:200]}")
+        self.asked = out.get("reply", "").rstrip().endswith("?")
         return False
 
 
@@ -177,11 +200,15 @@ def run(cfg: dict, voice: Voice, agent, log, on_tool=None, once: bool = False) -
     v = cfg["voice"]
     follow = float(v.get("follow_up_s", 0))
     p = voice.p
-    mode = "wake"           # wake: wait for the wake word | request: listen now | follow: short window
+    mode = "wake"           # wake: wait for the wake word | request: listen now | follow: answer to a question
+    answers = 0
     while True:
         if mode == "wake":
             de.state(cfg, "listening")
             how = voice.wait_wake()
+            answers = 0
+            threading.Thread(target=agent.llm.load, daemon=True).start()
+            log.write(tool="wake", args={"score": how})
             p.beep()
             status(f"wake ({how}): speak; the request ends after {v['silence_ms'] / 1000:g} s of quiet")
         elif mode == "request":
@@ -214,13 +241,19 @@ def run(cfg: dict, voice: Voice, agent, log, on_tool=None, once: bool = False) -
         log.write(tool="heard", args={"text": heard})
         if " ".join(re.sub(r"[^a-z ]", "", heard.lower()).split()) in STOP_WORDS:
             status("ok, cancelled")
+            agent.reset()
             mode = "wake"
             continue
         status("thinking")
         interrupted = voice.respond(agent, heard, on_tool)
         if once:
             return 0
-        mode = "request" if interrupted else ("follow" if follow > 0 and not voice.gaming() else "wake")
+        if interrupted:
+            mode = "request"
+        elif voice.asked and follow > 0 and answers < FOLLOW_UPS and not voice.gaming() and not p.activity()[0]:
+            mode, answers = "follow", answers + 1
+        else:
+            mode = "wake"
         if mode == "wake":
             agent.reset()
 
@@ -239,6 +272,7 @@ def build(cfg: dict, device=None) -> Voice:
     from openwakeword.vad import VAD
 
     from . import models, speaker
+    from .activity import Activity
     from .audio import Feed, Mic
 
     v = cfg["voice"]
@@ -272,8 +306,11 @@ def build(cfg: dict, device=None) -> Voice:
         speech=lambda f: float(vad.predict(f, frame_size=640)), speech_reset=vad.reset_states,
         transcribe=transcribe, speaker=sp, beep=beep,
         concat=lambda frames: np.concatenate(frames).astype(np.float32) / 32768.0)
+    if v["pause_on_audio"]:
+        activity = Activity(v["pause_ignore"], on_error=status)
+        parts.activity = lambda: activity.now
     voice = Voice(cfg, parts, wake.phrase)
-    status(f"mic {mic.describe()}; wake word '{wake.phrase}' (threshold {v['threshold']}); "
+    status(f"mic {mic.describe()}; wake word '{wake.phrase}' (threshold {v['threshold']}, {v['wake_frames']} frames); "
            f"speech to text {v['stt_model']} on {v['stt_device']}")
     return voice
 
@@ -326,7 +363,7 @@ def debug(cfg: dict, device=None) -> int:
     ww, vad = wake.load(), VAD()
     print(f"\nusing {mic.describe()}; say '{wake.phrase}' a few times, then talk "
           f"(speech should pass {v['vad_on']}). Ctrl-C to stop.\n")
-    peak = 0.0
+    peak, held = 0.0, 0
     for frame in mic.frames():
         score = max(ww.predict(frame).values())
         rms = float(np.sqrt(np.mean((frame.astype(np.float32) / 32768) ** 2))) or 1e-9
@@ -335,7 +372,8 @@ def debug(cfg: dict, device=None) -> int:
         bar = "#" * max(0, min(30, int((db + 60) / 2)))
         sys.stderr.write(f"\r level {db:6.1f} dBFS |{bar:<30}| score {score:4.2f} max {peak:4.2f} "
                          f"speech {float(vad.predict(frame, frame_size=640)):4.2f} ")
-        if score >= v["threshold"]:
+        held = held + 1 if score >= v["threshold"] else 0
+        if held == max(1, int(v["wake_frames"])):
             sys.stderr.write(f"\n  TRIGGER ({score:.2f})\n")
         sys.stderr.flush()
     return 0
